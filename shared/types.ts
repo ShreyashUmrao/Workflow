@@ -49,6 +49,7 @@ export interface Board {
   name: string;
   description: string;
   createdAt: string;
+  isOwner: boolean;
   columns: Column[];
   tasks: Task[];
 }
@@ -59,4 +60,5 @@ export interface BoardSummary {
   description: string;
   createdAt: string;
   taskCount: number;
+  isOwner: boolean;
 }

@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Board, BoardSummary, Column, Priority, Subtask, Task, User } from '../shared/types.ts';
 import { createRawSessionToken, hashPassword, hashSessionToken, verifyPassword } from './auth.ts';
 
@@ -75,6 +75,20 @@ db.exec(`
     completed INTEGER NOT NULL DEFAULT 0,
     position INTEGER NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS board_members (
+    board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'approved')),
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (board_id, user_id)
+  );
+
+  CREATE TABLE IF NOT EXISTS board_invites (
+    board_id TEXT PRIMARY KEY REFERENCES boards(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL
+  );
 `);
 
 // Migrate legacy boards table if created before user_id was added
@@ -92,7 +106,7 @@ function dateOffsetYmd(daysOffset: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-function seedStarterBoardForUser(userId: string) {
+export function seedStarterBoardForUser(userId: string) {
   const existingCount = db
     .prepare('SELECT COUNT(*) AS count FROM boards WHERE user_id = ?')
     .get(userId) as { count: number };
@@ -314,13 +328,6 @@ export function registerUser(input: { name: string; email: string; password: str
     'INSERT INTO users (id, name, email, password_hash, created_at) VALUES (?, ?, ?, ?, ?)'
   ).run(userId, name, email, passwordHash, now);
 
-  // Claim any pre-auth local boards if this is the first user, otherwise seed a starter board
-  const userCount = (db.prepare('SELECT COUNT(*) AS count FROM users').get() as { count: number }).count;
-  if (userCount === 1) {
-    db.prepare('UPDATE boards SET user_id = ? WHERE user_id IS NULL').run(userId);
-  }
-  seedStarterBoardForUser(userId);
-
   const created = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown>;
   return mapUser(created);
 }
@@ -430,28 +437,128 @@ function mapTask(row: Record<string, unknown>, subtasks: Subtask[]): Task {
   };
 }
 
-export function isBoardOwnedBy(boardId: string, userId: string): boolean {
+export function canAccessBoard(boardId: string, userId: string): boolean {
+  const row = db
+    .prepare(
+      `SELECT 1 AS ok FROM boards b
+       LEFT JOIN board_members m ON m.board_id = b.id AND m.user_id = ? AND m.status = 'approved'
+       WHERE b.id = ? AND (b.user_id = ? OR m.user_id IS NOT NULL)`
+    )
+    .get(userId, boardId, userId);
+  return Boolean(row);
+}
+
+export function isBoardAdmin(boardId: string, userId: string): boolean {
   const row = db
     .prepare('SELECT 1 AS ok FROM boards WHERE id = ? AND user_id = ?')
     .get(boardId, userId);
   return Boolean(row);
 }
 
+function hashInviteToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+export function createBoardInvite(boardId: string, userId: string): string | null {
+  if (!isBoardAdmin(boardId, userId)) return null;
+  const token = randomBytes(32).toString('hex');
+  db.prepare(
+    `INSERT INTO board_invites (board_id, token_hash, created_at) VALUES (?, ?, ?)
+     ON CONFLICT(board_id) DO UPDATE SET token_hash = excluded.token_hash, created_at = excluded.created_at`
+  ).run(boardId, hashInviteToken(token), new Date().toISOString());
+  return token;
+}
+
+export function requestBoardJoin(
+  userId: string,
+  token: string
+): { status: 'owner' | 'member' | 'pending'; boardName: string } | null {
+  const board = db
+    .prepare(
+      `SELECT b.id, b.name, b.user_id
+       FROM board_invites i INNER JOIN boards b ON b.id = i.board_id
+       WHERE i.token_hash = ?`
+    )
+    .get(hashInviteToken(token)) as { id: string; name: string; user_id: string } | undefined;
+  if (!board) return null;
+  if (board.user_id === userId) return { status: 'owner', boardName: board.name };
+
+  const existing = db
+    .prepare('SELECT status FROM board_members WHERE board_id = ? AND user_id = ?')
+    .get(board.id, userId) as { status: string } | undefined;
+  if (existing?.status === 'approved') return { status: 'member', boardName: board.name };
+  if (existing?.status === 'pending') return { status: 'pending', boardName: board.name };
+
+  db.prepare(
+    `INSERT INTO board_members (board_id, user_id, status, created_at) VALUES (?, ?, 'pending', ?)
+     ON CONFLICT(board_id, user_id) DO UPDATE SET status = 'pending', created_at = excluded.created_at`
+  ).run(board.id, userId, new Date().toISOString());
+  return { status: 'pending', boardName: board.name };
+}
+
+export function listBoardJoinRequests(
+  boardId: string,
+  userId: string
+): Array<{ userId: string; name: string; email: string; createdAt: string }> | null {
+  if (!isBoardAdmin(boardId, userId)) return null;
+  const rows = db
+    .prepare(
+      `SELECT u.id, u.name, u.email, m.created_at
+       FROM board_members m INNER JOIN users u ON u.id = m.user_id
+       WHERE m.board_id = ? AND m.status = 'pending'
+       ORDER BY m.created_at ASC`
+    )
+    .all(boardId) as Array<Record<string, unknown>>;
+  return rows.map((row) => ({
+    userId: String(row.id),
+    name: String(row.name),
+    email: String(row.email),
+    createdAt: String(row.created_at),
+  }));
+}
+
+export function resolveBoardJoinRequest(
+  boardId: string,
+  requesterId: string,
+  adminId: string,
+  decision: 'approve' | 'reject'
+): boolean {
+  if (!isBoardAdmin(boardId, adminId)) return false;
+  const result =
+    decision === 'approve'
+      ? db
+          .prepare(
+            `UPDATE board_members SET status = 'approved'
+             WHERE board_id = ? AND user_id = ? AND status = 'pending'`
+          )
+          .run(boardId, requesterId)
+      : db
+          .prepare(`DELETE FROM board_members WHERE board_id = ? AND user_id = ? AND status = 'pending'`)
+          .run(boardId, requesterId);
+  return result.changes > 0;
+}
+
 export function isColumnOwnedBy(columnId: string, userId: string): boolean {
   const row = db
     .prepare(
-      `SELECT 1 AS ok FROM columns c INNER JOIN boards b ON b.id = c.board_id WHERE c.id = ? AND b.user_id = ?`
+      `SELECT 1 AS ok FROM columns c
+       INNER JOIN boards b ON b.id = c.board_id
+       LEFT JOIN board_members m ON m.board_id = b.id AND m.user_id = ? AND m.status = 'approved'
+       WHERE c.id = ? AND (b.user_id = ? OR m.user_id IS NOT NULL)`
     )
-    .get(columnId, userId);
+    .get(userId, columnId, userId);
   return Boolean(row);
 }
 
 export function isTaskOwnedBy(taskId: string, userId: string): boolean {
   const row = db
     .prepare(
-      `SELECT 1 AS ok FROM tasks t INNER JOIN boards b ON b.id = t.board_id WHERE t.id = ? AND b.user_id = ?`
+      `SELECT 1 AS ok FROM tasks t
+       INNER JOIN boards b ON b.id = t.board_id
+       LEFT JOIN board_members m ON m.board_id = b.id AND m.user_id = ? AND m.status = 'approved'
+       WHERE t.id = ? AND (b.user_id = ? OR m.user_id IS NOT NULL)`
     )
-    .get(taskId, userId);
+    .get(userId, taskId, userId);
   return Boolean(row);
 }
 
@@ -461,9 +568,10 @@ export function isSubtaskOwnedBy(subtaskId: string, userId: string): boolean {
       `SELECT 1 AS ok FROM subtasks s
        INNER JOIN tasks t ON t.id = s.task_id
        INNER JOIN boards b ON b.id = t.board_id
-       WHERE s.id = ? AND b.user_id = ?`
+       LEFT JOIN board_members m ON m.board_id = b.id AND m.user_id = ? AND m.status = 'approved'
+       WHERE s.id = ? AND (b.user_id = ? OR m.user_id IS NOT NULL)`
     )
-    .get(subtaskId, userId);
+    .get(userId, subtaskId, userId);
   return Boolean(row);
 }
 
@@ -472,13 +580,15 @@ export function listBoards(userId: string): BoardSummary[] {
     .prepare(
       `
       SELECT b.id, b.name, b.description, b.created_at,
-        (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id) AS task_count
+        (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id) AS task_count,
+        CASE WHEN b.user_id = ? THEN 1 ELSE 0 END AS is_owner
       FROM boards b
-      WHERE b.user_id = ?
+      LEFT JOIN board_members m ON m.board_id = b.id AND m.user_id = ? AND m.status = 'approved'
+      WHERE b.user_id = ? OR m.user_id IS NOT NULL
       ORDER BY b.created_at ASC
     `
     )
-    .all(userId) as Array<Record<string, unknown>>;
+    .all(userId, userId, userId) as Array<Record<string, unknown>>;
 
   return rows.map((r) => ({
     id: String(r.id),
@@ -486,15 +596,19 @@ export function listBoards(userId: string): BoardSummary[] {
     description: String(r.description ?? ''),
     createdAt: String(r.created_at),
     taskCount: Number(r.task_count ?? 0),
+    isOwner: Boolean(r.is_owner),
   }));
 }
 
-export function getBoard(boardId: string, userId?: string): Board | null {
-  const bRow = (
-    userId
-      ? db.prepare('SELECT * FROM boards WHERE id = ? AND user_id = ?').get(boardId, userId)
-      : db.prepare('SELECT * FROM boards WHERE id = ?').get(boardId)
-  ) as Record<string, unknown> | undefined;
+export function getBoard(boardId: string, userId: string): Board | null {
+  const bRow = db
+    .prepare(
+      `SELECT b.*, CASE WHEN b.user_id = ? THEN 1 ELSE 0 END AS is_owner
+       FROM boards b LEFT JOIN board_members m
+         ON m.board_id = b.id AND m.user_id = ? AND m.status = 'approved'
+       WHERE b.id = ? AND (b.user_id = ? OR m.user_id IS NOT NULL)`
+    )
+    .get(userId, userId, boardId, userId) as Record<string, unknown> | undefined;
   if (!bRow) return null;
 
   const colRows = db
@@ -528,6 +642,7 @@ export function getBoard(boardId: string, userId?: string): Board | null {
     id: String(bRow.id),
     name: String(bRow.name),
     description: String(bRow.description ?? ''),
+    isOwner: Boolean(bRow.is_owner),
     createdAt: String(bRow.created_at),
     columns: colRows.map(mapColumn),
     tasks: taskRows.map((t) => mapTask(t, subsByTask.get(String(t.id)) ?? [])),
@@ -696,6 +811,9 @@ export function createTask(input: {
     | Record<string, unknown>
     | undefined;
   if (!col) throw new Error('Column not found');
+  if (String(col.board_id) !== input.boardId) {
+    throw new Error('Column does not belong to board');
+  }
 
   const now = new Date().toISOString();
   const id = randomUUID();
@@ -774,6 +892,9 @@ export function updateTask(
       | Record<string, unknown>
       | undefined;
     if (!targetCol) throw new Error('Target column not found');
+    if (String(targetCol.board_id) !== String(existing.board_id)) {
+      throw new Error('Target column does not belong to task board');
+    }
 
     enteredColumnAt = now;
     completedAt = targetCol.is_done ? now : null;
@@ -836,6 +957,9 @@ export function moveTask(taskId: string, targetColumnId: string, targetPosition:
     | Record<string, unknown>
     | undefined;
   if (!targetCol) throw new Error('Target column not found');
+  if (String(targetCol.board_id) !== String(existing.board_id)) {
+    throw new Error('Target column does not belong to task board');
+  }
 
   const oldColumnId = String(existing.column_id);
   const now = new Date().toISOString();

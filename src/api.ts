@@ -34,6 +34,23 @@ export const api = {
     }),
   logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
 
+  requestToJoin: (token: string) =>
+    request<{ status: 'owner' | 'member' | 'pending'; boardName: string }>('/api/board-invites/request', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
+  createBoardInvite: (boardId: string) =>
+    request<{ token: string }>(`/api/boards/${boardId}/invite`, { method: 'POST' }),
+  listJoinRequests: (boardId: string) =>
+    request<Array<{ userId: string; name: string; email: string; createdAt: string }>>(
+      `/api/boards/${boardId}/join-requests`
+    ),
+  resolveJoinRequest: (boardId: string, userId: string, decision: 'approve' | 'reject') =>
+    request<void>(`/api/boards/${boardId}/join-requests/${userId}`, {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
+    }),
+
   listBoards: () => request<BoardSummary[]>('/api/boards'),
   getBoard: (boardId: string) => request<Board>(`/api/boards/${boardId}`),
   createBoard: (name: string, description = '') =>
