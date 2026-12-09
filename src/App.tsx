@@ -151,6 +151,73 @@ export function App() {
     };
   }, [finishLogin]);
 
+  useEffect(() => {
+    if (!user || !board) return;
+
+    let active = true;
+    let hasConnected = false;
+    let reconnectDelay = 1000;
+    let reconnectTimer = 0;
+    let refreshTimer = 0;
+    let socket: WebSocket | null = null;
+    const boardId = board.id;
+
+    function scheduleBoardRefresh() {
+      window.clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(() => {
+        void loadBoard(boardId).catch((err: Error) => {
+          showToast(`Live update failed: ${err.message}`, 'warn');
+        });
+      }, 75);
+    }
+
+    function connect() {
+      if (!active) return;
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const connection = new WebSocket(
+        `${protocol}//${window.location.host}/ws?boardId=${encodeURIComponent(boardId)}`
+      );
+      socket = connection;
+      connection.addEventListener('open', () => {
+        if (hasConnected) scheduleBoardRefresh();
+        hasConnected = true;
+        reconnectDelay = 1000;
+      });
+      connection.addEventListener('message', (event) => {
+        try {
+          const message = JSON.parse(String(event.data)) as {
+            type?: string;
+            boardId?: string;
+          };
+          if (message.boardId !== boardId) return;
+          if (message.type === 'board.deleted') {
+            void loadInitialWorkspace().catch((err: Error) => {
+              showToast(`Unable to refresh workflows: ${err.message}`, 'warn');
+            });
+          } else if (message.type === 'board.updated') {
+            scheduleBoardRefresh();
+          }
+        } catch (err) {
+          showToast(`Invalid live update: ${(err as Error).message}`, 'warn');
+        }
+      });
+      connection.addEventListener('close', () => {
+        if (!active) return;
+        reconnectTimer = window.setTimeout(connect, reconnectDelay);
+        reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+      });
+      connection.addEventListener('error', () => connection.close());
+    }
+
+    connect();
+    return () => {
+      active = false;
+      window.clearTimeout(reconnectTimer);
+      window.clearTimeout(refreshTimer);
+      socket?.close();
+    };
+  }, [board?.id, loadBoard, loadInitialWorkspace, showToast, user?.id]);
+
   const colMap = useMemo(
     () => new Map<string, Column>((board?.columns ?? []).map((c) => [c.id, c])),
     [board]

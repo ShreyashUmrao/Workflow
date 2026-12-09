@@ -550,6 +550,20 @@ export function isColumnOwnedBy(columnId: string, userId: string): boolean {
   return Boolean(row);
 }
 
+export function getColumnBoardId(columnId: string): string | null {
+  const row = db.prepare('SELECT board_id FROM columns WHERE id = ?').get(columnId) as
+    | { board_id: string }
+    | undefined;
+  return row ? String(row.board_id) : null;
+}
+
+export function getTaskIdForSubtask(subtaskId: string): string | null {
+  const row = db.prepare('SELECT task_id FROM subtasks WHERE id = ?').get(subtaskId) as
+    | { task_id: string }
+    | undefined;
+  return row ? String(row.task_id) : null;
+}
+
 export function isTaskOwnedBy(taskId: string, userId: string): boolean {
   const row = db
     .prepare(
