@@ -1,0 +1,55 @@
+export type Priority = 'urgent' | 'high' | 'medium' | 'low';
+
+export interface Subtask {
+  id: string;
+  taskId: string;
+  title: string;
+  completed: boolean;
+  position: number;
+}
+
+export interface Task {
+  id: string;
+  boardId: string;
+  columnId: string;
+  position: number;
+  title: string;
+  description: string;
+  priority: Priority;
+  dueDate: string | null;
+  isBlocked: boolean;
+  blockedReason: string;
+  isFocused: boolean;
+  tags: string[];
+  enteredColumnAt: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+  subtasks: Subtask[];
+}
+
+export interface Column {
+  id: string;
+  boardId: string;
+  title: string;
+  position: number;
+  wipLimit: number | null;
+  isDone: boolean;
+}
+
+export interface Board {
+  id: string;
+  name: string;
+  description: string;
+  createdAt: string;
+  columns: Column[];
+  tasks: Task[];
+}
+
+export interface BoardSummary {
+  id: string;
+  name: string;
+  description: string;
+  createdAt: string;
+  taskCount: number;
+}

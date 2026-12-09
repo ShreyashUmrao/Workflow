@@ -1,0 +1,28 @@
+# Cadence
+
+A clean, keyboard-first task workflow board built with React, TypeScript, Express, and Node's built-in SQLite (`node:sqlite`).
+
+## Features
+
+- **Kanban Board + My Focus View**: Switch between drag-and-drop columns (`1`) and a daily execution queue (`2`) grouped into Focus & Due Today, Blocked, Active Pipeline, and Completed.
+- **Workflow Guardrails**: Per-column WIP limits with live warnings, **Blocked** reason badges (`B`), and **stale-card aging** indicators (`3d` amber / `7d+` stale).
+- **Keyboard-First Speed**: `Ctrl/Cmd+K` Command Palette, `C` / `N` quick add, `J` / `K` navigation, `H` / `L` column moves, `F` focus star, `Enter` task drawer, and `?` shortcuts sheet.
+- **Zero-Config Local Persistence**: Data is stored locally in `data/cadence.db` with one-click JSON export.
+- **Light & Dark Studio Themes**: Minimal Linear/Notion-inspired interface.
+
+## Getting Started
+
+Requires **Node.js 22.5+** (uses built-in `node:sqlite`).
+
+```bash
+npm install
+npm run dev
+```
+
+- Development: Vite client on `http://localhost:5173` proxying `/api` to Express on `http://localhost:3001`.
+- Production:
+
+```bash
+npm run build
+npm start
+```
