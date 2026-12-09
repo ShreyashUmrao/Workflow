@@ -5,6 +5,7 @@ import type { User } from '../shared/types.ts';
 import { parseCookies } from './auth.ts';
 import {
   addSubtask,
+  createBoardInvite,
   createBoard,
   createColumn,
   createSession,
@@ -17,14 +18,18 @@ import {
   getBoard,
   getSessionUser,
   getTask,
-  isBoardOwnedBy,
+  canAccessBoard,
+  isBoardAdmin,
   isColumnOwnedBy,
   isSubtaskOwnedBy,
   isTaskOwnedBy,
   listBoards,
+  listBoardJoinRequests,
   loginUser,
   moveTask,
   registerUser,
+  requestBoardJoin,
+  resolveBoardJoinRequest,
   updateBoard,
   updateColumn,
   updateSubtask,
@@ -122,6 +127,20 @@ app.get('/api/boards', requireAuth, (req: AuthedRequest, res) => {
   res.json(listBoards(req.user!.id));
 });
 
+app.post('/api/board-invites/request', requireAuth, (req: AuthedRequest, res) => {
+  const token = String(req.body?.token ?? '').trim();
+  if (!token) {
+    res.status(400).json({ error: 'Invite token is required' });
+    return;
+  }
+  const result = requestBoardJoin(req.user!.id, token);
+  if (!result) {
+    res.status(404).json({ error: 'Invite link is invalid or no longer active' });
+    return;
+  }
+  res.json(result);
+});
+
 app.post('/api/boards', requireAuth, (req: AuthedRequest, res) => {
   const { name, description } = req.body ?? {};
   const board = createBoard(
@@ -130,6 +149,43 @@ app.post('/api/boards', requireAuth, (req: AuthedRequest, res) => {
     String(description ?? '')
   );
   res.status(201).json(board);
+});
+
+app.post('/api/boards/:boardId/invite', requireAuth, (req: AuthedRequest, res) => {
+  const token = createBoardInvite(String(req.params.boardId), req.user!.id);
+  if (!token) {
+    res.status(404).json({ error: 'Board not found' });
+    return;
+  }
+  res.json({ token });
+});
+
+app.get('/api/boards/:boardId/join-requests', requireAuth, (req: AuthedRequest, res) => {
+  const requests = listBoardJoinRequests(String(req.params.boardId), req.user!.id);
+  if (!requests) {
+    res.status(404).json({ error: 'Board not found' });
+    return;
+  }
+  res.json(requests);
+});
+
+app.post('/api/boards/:boardId/join-requests/:userId', requireAuth, (req: AuthedRequest, res) => {
+  const decision = req.body?.decision;
+  if (decision !== 'approve' && decision !== 'reject') {
+    res.status(400).json({ error: 'Decision must be approve or reject' });
+    return;
+  }
+  const ok = resolveBoardJoinRequest(
+    String(req.params.boardId),
+    String(req.params.userId),
+    req.user!.id,
+    decision
+  );
+  if (!ok) {
+    res.status(404).json({ error: 'Join request not found' });
+    return;
+  }
+  res.status(204).end();
 });
 
 app.get('/api/boards/:boardId', requireAuth, (req: AuthedRequest, res) => {
@@ -152,7 +208,12 @@ app.patch('/api/boards/:boardId', requireAuth, (req: AuthedRequest, res) => {
 
 app.delete('/api/boards/:boardId', requireAuth, (req: AuthedRequest, res) => {
   try {
-    const ok = deleteBoard(String(req.params.boardId), req.user!.id);
+    const boardId = String(req.params.boardId);
+    if (!isBoardAdmin(boardId, req.user!.id)) {
+      res.status(404).json({ error: 'Board not found' });
+      return;
+    }
+    const ok = deleteBoard(boardId, req.user!.id);
     if (!ok) {
       res.status(404).json({ error: 'Board not found' });
       return;
@@ -177,7 +238,7 @@ app.get('/api/boards/:boardId/export', requireAuth, (req: AuthedRequest, res) =>
 
 app.post('/api/boards/:boardId/columns', requireAuth, (req: AuthedRequest, res) => {
   const boardId = String(req.params.boardId);
-  if (!isBoardOwnedBy(boardId, req.user!.id)) {
+  if (!canAccessBoard(boardId, req.user!.id)) {
     res.status(404).json({ error: 'Board not found' });
     return;
   }
@@ -238,7 +299,7 @@ app.post('/api/tasks', requireAuth, (req: AuthedRequest, res) => {
     const body = req.body ?? {};
     const boardId = String(body.boardId);
     const columnId = String(body.columnId);
-    if (!isBoardOwnedBy(boardId, req.user!.id) || !isColumnOwnedBy(columnId, req.user!.id)) {
+    if (!canAccessBoard(boardId, req.user!.id) || !isColumnOwnedBy(columnId, req.user!.id)) {
       res.status(404).json({ error: 'Board or column not found' });
       return;
     }

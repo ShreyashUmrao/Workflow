@@ -14,6 +14,7 @@ import {
   Star,
   Sun,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import type { Board, BoardSummary, Priority, User } from '../../shared/types';
@@ -37,6 +38,7 @@ interface TopBarProps {
   onOpenQuickAdd: () => void;
   onOpenPalette: () => void;
   onOpenShortcuts: () => void;
+  onManageAccess: () => void;
   onExportBoard: () => void;
   onLogout: () => Promise<void>;
 }
@@ -59,6 +61,7 @@ export function TopBar({
   onOpenQuickAdd,
   onOpenPalette,
   onOpenShortcuts,
+  onManageAccess,
   onExportBoard,
   onLogout,
 }: TopBarProps) {
@@ -70,6 +73,7 @@ export function TopBar({
   const userInitial = (user.name.trim()[0] || user.email[0] || 'U').toUpperCase();
 
   const filtered = hasActiveFilters(filters);
+  const ownedBoardCount = boards.filter((board) => board.isOwner).length;
 
   async function handleCreateBoard(e: React.FormEvent) {
     e.preventDefault();
@@ -162,7 +166,7 @@ export function TopBar({
                             <span className="font-mono-num text-[10px]" style={{ color: 'var(--text-muted)' }}>
                               {b.taskCount}
                             </span>
-                            {boards.length > 1 && (
+                            {ownedBoardCount > 1 && b.isOwner && (
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -278,6 +282,17 @@ export function TopBar({
 
         {/* Right Controls */}
         <div className="flex items-center gap-2">
+          {currentBoard?.isOwner && (
+            <button
+              type="button"
+              onClick={onManageAccess}
+              className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs hover:bg-[var(--bg-muted)] transition-colors"
+              style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Access</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenPalette}

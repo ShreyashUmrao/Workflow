@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Board, BoardSummary, Column, Priority, Task, User } from '../shared/types';
 import { api } from './api';
 import { AuthScreen } from './components/AuthScreen';
 import { BoardView } from './components/BoardView';
+import { BoardAccessModal } from './components/BoardAccessModal';
 import { CommandPalette } from './components/CommandPalette';
+import { EmptyWorkspace } from './components/EmptyWorkspace';
 import { FocusView } from './components/FocusView';
 import { QuickAddModal } from './components/QuickAddModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
@@ -21,9 +23,13 @@ function isInputFocused(): boolean {
 export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
+  const [inviteToken] = useState(() => window.location.pathname.match(/^\/join\/([a-f0-9]{64})\/?$/i)?.[1] ?? null);
+  const inviteHandled = useRef(false);
   const [boards, setBoards] = useState<BoardSummary[]>([]);
   const [board, setBoard] = useState<Board | null>(null);
   const [loading, setLoading] = useState(false);
+  const [accessOpen, setAccessOpen] = useState(false);
+  const [inviteNotice, setInviteNotice] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
 
   const [viewMode, setViewMode] = useState<'board' | 'focus'>(() => {
     const saved = localStorage.getItem('cadence:view');
@@ -98,15 +104,43 @@ export function App() {
     }
   }, []);
 
+  const finishLogin = useCallback(
+    async (authedUser: User) => {
+      setLoading(true);
+      setUser(authedUser);
+      if (inviteToken && !inviteHandled.current) {
+        inviteHandled.current = true;
+        try {
+          const result = await api.requestToJoin(inviteToken);
+          const notice =
+            result.status === 'pending'
+              ? `Your request to join "${result.boardName}" is waiting for admin approval.`
+              : `You already have access to "${result.boardName}".`;
+          setInviteNotice({ text: notice, tone: 'info' });
+          showToast(notice);
+        } catch (err) {
+          const message = (err as Error).message;
+          setInviteNotice({ text: message, tone: 'error' });
+          showToast(message, 'warn');
+        } finally {
+          window.history.replaceState({}, '', '/');
+        }
+      }
+      await loadInitialWorkspace();
+    },
+    [inviteToken, loadInitialWorkspace, showToast]
+  );
+
   useEffect(() => {
     let active = true;
     (async () => {
       try {
         const { user: me } = await api.me();
         if (!active) return;
-        setUser(me);
         if (me) {
-          await loadInitialWorkspace();
+          await finishLogin(me);
+        } else {
+          setUser(null);
         }
       } finally {
         if (active) setAuthChecking(false);
@@ -115,7 +149,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [loadInitialWorkspace]);
+  }, [finishLogin]);
 
   const colMap = useMemo(
     () => new Map<string, Column>((board?.columns ?? []).map((c) => [c.id, c])),
@@ -312,18 +346,37 @@ export function App() {
       <AuthScreen
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-        onSuccess={(authedUser) => {
-          setUser(authedUser);
-          void loadInitialWorkspace();
-        }}
+        onSuccess={(authedUser) => void finishLogin(authedUser)}
       />
     );
   }
 
-  if (loading || !board) {
+  if (loading) {
     return (
       <div className="h-full flex items-center justify-center text-sm" style={{ color: 'var(--text-muted)' }}>
         Loading workspace...
+      </div>
+    );
+  }
+
+  if (!board) {
+    return (
+      <div className="h-full flex flex-col">
+        <EmptyWorkspace
+          notice={inviteNotice}
+          onCreateBoard={async (name) => {
+            const created = await api.createBoard(name);
+            await loadBoard(created.id);
+          }}
+          onJoin={async (result) => {
+            const notice =
+              result.status === 'pending'
+                ? `Your request to join "${result.boardName}" is waiting for admin approval.`
+                : `You already have access to "${result.boardName}".`;
+            setInviteNotice({ text: notice, tone: 'info' });
+            if (result.status !== 'pending') await loadInitialWorkspace();
+          }}
+        />
       </div>
     );
   }
@@ -357,6 +410,7 @@ export function App() {
         onOpenQuickAdd={() => setQuickAddOpen(true)}
         onOpenPalette={() => setPaletteOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
+        onManageAccess={() => setAccessOpen(true)}
         onExportBoard={() => {
           window.open(`/api/boards/${board.id}/export`, '_blank');
         }}
@@ -476,6 +530,13 @@ export function App() {
       />
 
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      {accessOpen && (
+        <BoardAccessModal
+          board={board}
+          onClose={() => setAccessOpen(false)}
+          onRequestsChanged={() => loadBoard(board.id)}
+        />
+      )}
 
       {toast && (
         <div
