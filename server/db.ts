@@ -328,12 +328,6 @@ export function registerUser(input: { name: string; email: string; password: str
     'INSERT INTO users (id, name, email, password_hash, created_at) VALUES (?, ?, ?, ?, ?)'
   ).run(userId, name, email, passwordHash, now);
 
-  // Claim any pre-auth local boards if this is the first user.
-  const userCount = (db.prepare('SELECT COUNT(*) AS count FROM users').get() as { count: number }).count;
-  if (userCount === 1) {
-    db.prepare('UPDATE boards SET user_id = ? WHERE user_id IS NULL').run(userId);
-  }
-
   const created = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown>;
   return mapUser(created);
 }
@@ -817,6 +811,9 @@ export function createTask(input: {
     | Record<string, unknown>
     | undefined;
   if (!col) throw new Error('Column not found');
+  if (String(col.board_id) !== input.boardId) {
+    throw new Error('Column does not belong to board');
+  }
 
   const now = new Date().toISOString();
   const id = randomUUID();
@@ -895,6 +892,9 @@ export function updateTask(
       | Record<string, unknown>
       | undefined;
     if (!targetCol) throw new Error('Target column not found');
+    if (String(targetCol.board_id) !== String(existing.board_id)) {
+      throw new Error('Target column does not belong to task board');
+    }
 
     enteredColumnAt = now;
     completedAt = targetCol.is_done ? now : null;
@@ -957,6 +957,9 @@ export function moveTask(taskId: string, targetColumnId: string, targetPosition:
     | Record<string, unknown>
     | undefined;
   if (!targetCol) throw new Error('Target column not found');
+  if (String(targetCol.board_id) !== String(existing.board_id)) {
+    throw new Error('Target column does not belong to task board');
+  }
 
   const oldColumnId = String(existing.column_id);
   const now = new Date().toISOString();
