@@ -7,6 +7,7 @@ import {
   HelpCircle,
   Kanban,
   ListTodo,
+  LogOut,
   Moon,
   Plus,
   Search,
@@ -15,10 +16,11 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { Board, BoardSummary, Priority } from '../../shared/types';
+import type { Board, BoardSummary, Priority, User } from '../../shared/types';
 import { DEFAULT_FILTERS, hasActiveFilters, type Filters } from '../utils/workflow';
 
 interface TopBarProps {
+  user: User;
   boards: BoardSummary[];
   currentBoard: Board | null;
   viewMode: 'board' | 'focus';
@@ -36,9 +38,11 @@ interface TopBarProps {
   onOpenPalette: () => void;
   onOpenShortcuts: () => void;
   onExportBoard: () => void;
+  onLogout: () => Promise<void>;
 }
 
 export function TopBar({
+  user,
   boards,
   currentBoard,
   viewMode,
@@ -56,10 +60,14 @@ export function TopBar({
   onOpenPalette,
   onOpenShortcuts,
   onExportBoard,
+  onLogout,
 }: TopBarProps) {
   const [boardMenuOpen, setBoardMenuOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [creatingBoard, setCreatingBoard] = useState(false);
   const [newBoardName, setNewBoardName] = useState('');
+
+  const userInitial = (user.name.trim()[0] || user.email[0] || 'U').toUpperCase();
 
   const filtered = hasActiveFilters(filters);
 
@@ -330,6 +338,58 @@ export function TopBar({
             <Plus className="w-3.5 h-3.5" />
             New Task
           </button>
+
+          {/* User account menu */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setUserMenuOpen((v) => !v)}
+              title={`${user.name} (${user.email})`}
+              aria-label="Account menu"
+              className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-semibold border hover:opacity-90 transition-opacity"
+              style={{
+                backgroundColor: 'var(--accent-soft)',
+                borderColor: 'var(--border-strong)',
+                color: 'var(--accent)',
+              }}
+            >
+              {userInitial}
+            </button>
+
+            {userMenuOpen && (
+              <>
+                <div className="fixed inset-0 z-30" onClick={() => setUserMenuOpen(false)} />
+                <div
+                  className="absolute right-0 top-9 z-40 w-56 rounded-xl border p-1.5"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-strong)',
+                    boxShadow: 'var(--shadow-modal)',
+                  }}
+                >
+                  <div className="px-2.5 py-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <div className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                      {user.name}
+                    </div>
+                    <div className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                      {user.email}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setUserMenuOpen(false);
+                      await onLogout();
+                    }}
+                    className="mt-1 w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-500 hover:bg-rose-500/10 transition-colors"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Sign out
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </div>
 

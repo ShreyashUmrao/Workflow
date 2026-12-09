@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { Board, BoardSummary, Column, Priority, Task } from '../shared/types';
+import type { Board, BoardSummary, Column, Priority, Task, User } from '../shared/types';
 import { api } from './api';
+import { AuthScreen } from './components/AuthScreen';
 import { BoardView } from './components/BoardView';
 import { CommandPalette } from './components/CommandPalette';
 import { FocusView } from './components/FocusView';
@@ -18,9 +19,11 @@ function isInputFocused(): boolean {
 }
 
 export function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
   const [boards, setBoards] = useState<BoardSummary[]>([]);
   const [board, setBoard] = useState<Board | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
 
   const [viewMode, setViewMode] = useState<'board' | 'focus'>(() => {
     const saved = localStorage.getItem('cadence:view');
@@ -77,27 +80,42 @@ export function App() {
     await loadBoard(board.id);
   }, [board, loadBoard]);
 
+  const loadInitialWorkspace = useCallback(async () => {
+    setLoading(true);
+    try {
+      const list = await api.listBoards();
+      setBoards(list);
+      const savedId = localStorage.getItem('cadence:boardId');
+      const target = list.find((b) => b.id === savedId) ?? list[0];
+      if (target) {
+        const full = await api.getBoard(target.id);
+        setBoard(full);
+      } else {
+        setBoard(null);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
     (async () => {
       try {
-        const list = await api.listBoards();
+        const { user: me } = await api.me();
         if (!active) return;
-        setBoards(list);
-        const savedId = localStorage.getItem('cadence:boardId');
-        const target = list.find((b) => b.id === savedId) ?? list[0];
-        if (target) {
-          const full = await api.getBoard(target.id);
-          if (active) setBoard(full);
+        setUser(me);
+        if (me) {
+          await loadInitialWorkspace();
         }
       } finally {
-        if (active) setLoading(false);
+        if (active) setAuthChecking(false);
       }
     })();
     return () => {
       active = false;
     };
-  }, []);
+  }, [loadInitialWorkspace]);
 
   const colMap = useMemo(
     () => new Map<string, Column>((board?.columns ?? []).map((c) => [c.id, c])),
@@ -220,7 +238,7 @@ export function App() {
         return;
       }
 
-      if (paletteOpen || quickAddOpen || shortcutsOpen || openTaskId || isInputFocused()) {
+      if (!user || paletteOpen || quickAddOpen || shortcutsOpen || openTaskId || isInputFocused()) {
         return;
       }
 
@@ -278,7 +296,29 @@ export function App() {
     quickAddOpen,
     selectedTaskId,
     shortcutsOpen,
+    user,
   ]);
+
+  if (authChecking) {
+    return (
+      <div className="h-full flex items-center justify-center text-sm" style={{ color: 'var(--text-muted)' }}>
+        Loading Cadence...
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <AuthScreen
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+        onSuccess={(authedUser) => {
+          setUser(authedUser);
+          void loadInitialWorkspace();
+        }}
+      />
+    );
+  }
 
   if (loading || !board) {
     return (
@@ -291,6 +331,7 @@ export function App() {
   return (
     <div className="h-full flex flex-col overflow-hidden">
       <TopBar
+        user={user}
         boards={boards}
         currentBoard={board}
         viewMode={viewMode}
@@ -318,6 +359,14 @@ export function App() {
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onExportBoard={() => {
           window.open(`/api/boards/${board.id}/export`, '_blank');
+        }}
+        onLogout={async () => {
+          await api.logout();
+          setUser(null);
+          setBoard(null);
+          setBoards([]);
+          setSelectedTaskId(null);
+          setOpenTaskId(null);
         }}
       />
 

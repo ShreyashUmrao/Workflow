@@ -2,7 +2,8 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { Board, BoardSummary, Column, Priority, Subtask, Task } from '../shared/types.ts';
+import type { Board, BoardSummary, Column, Priority, Subtask, Task, User } from '../shared/types.ts';
+import { createRawSessionToken, hashPassword, hashSessionToken, verifyPassword } from './auth.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 if (!fs.existsSync(DATA_DIR)) {
@@ -16,8 +17,24 @@ db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
 
 db.exec(`
+  CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS boards (
     id TEXT PRIMARY KEY,
+    user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
@@ -60,6 +77,12 @@ db.exec(`
   );
 `);
 
+// Migrate legacy boards table if created before user_id was added
+const boardCols = db.prepare('PRAGMA table_info(boards)').all() as Array<{ name: string }>;
+if (!boardCols.some((c) => c.name === 'user_id')) {
+  db.exec('ALTER TABLE boards ADD COLUMN user_id TEXT REFERENCES users(id) ON DELETE CASCADE');
+}
+
 function daysAgoIso(days: number): string {
   return new Date(Date.now() - days * 86400 * 1000).toISOString();
 }
@@ -69,15 +92,18 @@ function dateOffsetYmd(daysOffset: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-function seedIfEmpty() {
-  const row = db.prepare('SELECT COUNT(*) AS count FROM boards').get() as { count: number };
-  if (row.count > 0) return;
+function seedStarterBoardForUser(userId: string) {
+  const existingCount = db
+    .prepare('SELECT COUNT(*) AS count FROM boards WHERE user_id = ?')
+    .get(userId) as { count: number };
+  if (existingCount.count > 0) return;
 
   const now = new Date().toISOString();
   const boardId = randomUUID();
 
-  db.prepare('INSERT INTO boards (id, name, description, created_at) VALUES (?, ?, ?, ?)').run(
+  db.prepare('INSERT INTO boards (id, user_id, name, description, created_at) VALUES (?, ?, ?, ?, ?)').run(
     boardId,
+    userId,
     'Product Workflow',
     'Focused task board with WIP guardrails, aging signals, and daily focus queue.',
     now
@@ -253,7 +279,106 @@ function seedIfEmpty() {
   );
 }
 
-seedIfEmpty();
+function mapUser(row: Record<string, unknown>): User {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    email: String(row.email),
+    createdAt: String(row.created_at),
+  };
+}
+
+export function registerUser(input: { name: string; email: string; password: string }): User {
+  const name = input.name.trim();
+  const email = input.email.trim().toLowerCase();
+  const password = input.password;
+
+  if (!name) throw new Error('Name is required');
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error('Valid email is required');
+  }
+  if (!password || password.length < 6) {
+    throw new Error('Password must be at least 6 characters');
+  }
+
+  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+  if (existing) {
+    throw new Error('An account with this email already exists');
+  }
+
+  const userId = randomUUID();
+  const now = new Date().toISOString();
+  const passwordHash = hashPassword(password);
+
+  db.prepare(
+    'INSERT INTO users (id, name, email, password_hash, created_at) VALUES (?, ?, ?, ?, ?)'
+  ).run(userId, name, email, passwordHash, now);
+
+  // Claim any pre-auth local boards if this is the first user, otherwise seed a starter board
+  const userCount = (db.prepare('SELECT COUNT(*) AS count FROM users').get() as { count: number }).count;
+  if (userCount === 1) {
+    db.prepare('UPDATE boards SET user_id = ? WHERE user_id IS NULL').run(userId);
+  }
+  seedStarterBoardForUser(userId);
+
+  const created = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown>;
+  return mapUser(created);
+}
+
+export function loginUser(input: { email: string; password: string }): User | null {
+  const email = input.email.trim().toLowerCase();
+  if (!email || !input.password) return null;
+
+  const row = db.prepare('SELECT * FROM users WHERE email = ?').get(email) as
+    | Record<string, unknown>
+    | undefined;
+  if (!row) return null;
+
+  if (!verifyPassword(input.password, String(row.password_hash))) {
+    return null;
+  }
+  return mapUser(row);
+}
+
+export function createSession(userId: string): string {
+  const rawToken = createRawSessionToken();
+  const tokenHash = hashSessionToken(rawToken);
+  const now = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 30 * 86400 * 1000).toISOString();
+
+  db.prepare(
+    'INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)'
+  ).run(tokenHash, userId, expiresAt, now);
+
+  return rawToken;
+}
+
+export function getSessionUser(rawToken: string): User | null {
+  if (!rawToken) return null;
+  const tokenHash = hashSessionToken(rawToken);
+  const row = db
+    .prepare(
+      `
+      SELECT u.*, s.expires_at FROM sessions s
+      INNER JOIN users u ON u.id = s.user_id
+      WHERE s.token_hash = ?
+    `
+    )
+    .get(tokenHash) as Record<string, unknown> | undefined;
+
+  if (!row) return null;
+  if (String(row.expires_at) <= new Date().toISOString()) {
+    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+    return null;
+  }
+  return mapUser(row);
+}
+
+export function deleteSession(rawToken: string): void {
+  if (!rawToken) return;
+  const tokenHash = hashSessionToken(rawToken);
+  db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+}
 
 function mapColumn(row: Record<string, unknown>): Column {
   return {
@@ -305,17 +430,55 @@ function mapTask(row: Record<string, unknown>, subtasks: Subtask[]): Task {
   };
 }
 
-export function listBoards(): BoardSummary[] {
+export function isBoardOwnedBy(boardId: string, userId: string): boolean {
+  const row = db
+    .prepare('SELECT 1 AS ok FROM boards WHERE id = ? AND user_id = ?')
+    .get(boardId, userId);
+  return Boolean(row);
+}
+
+export function isColumnOwnedBy(columnId: string, userId: string): boolean {
+  const row = db
+    .prepare(
+      `SELECT 1 AS ok FROM columns c INNER JOIN boards b ON b.id = c.board_id WHERE c.id = ? AND b.user_id = ?`
+    )
+    .get(columnId, userId);
+  return Boolean(row);
+}
+
+export function isTaskOwnedBy(taskId: string, userId: string): boolean {
+  const row = db
+    .prepare(
+      `SELECT 1 AS ok FROM tasks t INNER JOIN boards b ON b.id = t.board_id WHERE t.id = ? AND b.user_id = ?`
+    )
+    .get(taskId, userId);
+  return Boolean(row);
+}
+
+export function isSubtaskOwnedBy(subtaskId: string, userId: string): boolean {
+  const row = db
+    .prepare(
+      `SELECT 1 AS ok FROM subtasks s
+       INNER JOIN tasks t ON t.id = s.task_id
+       INNER JOIN boards b ON b.id = t.board_id
+       WHERE s.id = ? AND b.user_id = ?`
+    )
+    .get(subtaskId, userId);
+  return Boolean(row);
+}
+
+export function listBoards(userId: string): BoardSummary[] {
   const rows = db
     .prepare(
       `
       SELECT b.id, b.name, b.description, b.created_at,
         (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id) AS task_count
       FROM boards b
+      WHERE b.user_id = ?
       ORDER BY b.created_at ASC
     `
     )
-    .all() as Array<Record<string, unknown>>;
+    .all(userId) as Array<Record<string, unknown>>;
 
   return rows.map((r) => ({
     id: String(r.id),
@@ -326,8 +489,12 @@ export function listBoards(): BoardSummary[] {
   }));
 }
 
-export function getBoard(boardId: string): Board | null {
-  const bRow = db.prepare('SELECT * FROM boards WHERE id = ?').get(boardId) as Record<string, unknown> | undefined;
+export function getBoard(boardId: string, userId?: string): Board | null {
+  const bRow = (
+    userId
+      ? db.prepare('SELECT * FROM boards WHERE id = ? AND user_id = ?').get(boardId, userId)
+      : db.prepare('SELECT * FROM boards WHERE id = ?').get(boardId)
+  ) as Record<string, unknown> | undefined;
   if (!bRow) return null;
 
   const colRows = db
@@ -367,11 +534,12 @@ export function getBoard(boardId: string): Board | null {
   };
 }
 
-export function createBoard(name: string, description = ''): Board {
+export function createBoard(userId: string, name: string, description = ''): Board {
   const id = randomUUID();
   const now = new Date().toISOString();
-  db.prepare('INSERT INTO boards (id, name, description, created_at) VALUES (?, ?, ?, ?)').run(
+  db.prepare('INSERT INTO boards (id, user_id, name, description, created_at) VALUES (?, ?, ?, ?, ?)').run(
     id,
+    userId,
     name.trim() || 'Untitled Board',
     description.trim(),
     now
@@ -385,24 +553,37 @@ export function createBoard(name: string, description = ''): Board {
   insertCol.run(randomUUID(), id, 'Review', 2, 2, 0);
   insertCol.run(randomUUID(), id, 'Done', 3, null, 1);
 
-  return getBoard(id)!;
+  return getBoard(id, userId)!;
 }
 
-export function updateBoard(boardId: string, patch: { name?: string; description?: string }): Board | null {
-  const existing = db.prepare('SELECT * FROM boards WHERE id = ?').get(boardId) as Record<string, unknown> | undefined;
+export function updateBoard(
+  boardId: string,
+  userId: string,
+  patch: { name?: string; description?: string }
+): Board | null {
+  const existing = db
+    .prepare('SELECT * FROM boards WHERE id = ? AND user_id = ?')
+    .get(boardId, userId) as Record<string, unknown> | undefined;
   if (!existing) return null;
   const name = patch.name !== undefined ? patch.name.trim() || String(existing.name) : String(existing.name);
   const description = patch.description !== undefined ? patch.description : String(existing.description);
-  db.prepare('UPDATE boards SET name = ?, description = ? WHERE id = ?').run(name, description, boardId);
-  return getBoard(boardId);
+  db.prepare('UPDATE boards SET name = ?, description = ? WHERE id = ? AND user_id = ?').run(
+    name,
+    description,
+    boardId,
+    userId
+  );
+  return getBoard(boardId, userId);
 }
 
-export function deleteBoard(boardId: string): boolean {
-  const countRow = db.prepare('SELECT COUNT(*) AS count FROM boards').get() as { count: number };
+export function deleteBoard(boardId: string, userId: string): boolean {
+  const countRow = db
+    .prepare('SELECT COUNT(*) AS count FROM boards WHERE user_id = ?')
+    .get(userId) as { count: number };
   if (countRow.count <= 1) {
     throw new Error('Cannot delete the last remaining board');
   }
-  const res = db.prepare('DELETE FROM boards WHERE id = ?').run(boardId);
+  const res = db.prepare('DELETE FROM boards WHERE id = ? AND user_id = ?').run(boardId, userId);
   return res.changes > 0;
 }
 

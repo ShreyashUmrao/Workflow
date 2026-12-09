@@ -1,5 +1,12 @@
 export type Priority = 'urgent' | 'high' | 'medium' | 'low';
 
+export interface User {
+  id: string;
+  name: string;
+  email: string;
+  createdAt: string;
+}
+
 export interface Subtask {
   id: string;
   taskId: string;
