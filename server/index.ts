@@ -1,44 +1,139 @@
-import express from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { User } from '../shared/types.ts';
+import { parseCookies } from './auth.ts';
 import {
   addSubtask,
   createBoard,
   createColumn,
+  createSession,
   createTask,
   deleteBoard,
   deleteColumn,
+  deleteSession,
   deleteSubtask,
   deleteTask,
   getBoard,
+  getSessionUser,
   getTask,
+  isBoardOwnedBy,
+  isColumnOwnedBy,
+  isSubtaskOwnedBy,
+  isTaskOwnedBy,
   listBoards,
+  loginUser,
   moveTask,
+  registerUser,
   updateBoard,
   updateColumn,
   updateSubtask,
   updateTask,
 } from './db.ts';
 
+const SESSION_COOKIE = 'cadence_session';
+const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+interface AuthedRequest extends Request {
+  user?: User;
+}
+
+function setSessionCookie(res: Response, token: string) {
+  res.cookie(SESSION_COOKIE, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: SESSION_MAX_AGE_MS,
+  });
+}
+
+function attachUser(req: AuthedRequest, _res: Response, next: NextFunction) {
+  const cookies = parseCookies(req.headers.cookie);
+  const token = cookies[SESSION_COOKIE];
+  if (token) {
+    const user = getSessionUser(token);
+    if (user) req.user = user;
+  }
+  next();
+}
+
+function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+  if (!req.user) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  next();
+}
+
 const app = express();
 app.use(express.json({ limit: '2mb' }));
+app.use(attachUser);
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
 });
 
-app.get('/api/boards', (_req, res) => {
-  res.json(listBoards());
+app.get('/api/auth/me', (req: AuthedRequest, res) => {
+  res.json({ user: req.user ?? null });
 });
 
-app.post('/api/boards', (req, res) => {
+app.post('/api/auth/register', (req: AuthedRequest, res) => {
+  try {
+    const { name, email, password } = req.body ?? {};
+    const user = registerUser({
+      name: String(name ?? ''),
+      email: String(email ?? ''),
+      password: String(password ?? ''),
+    });
+    const token = createSession(user.id);
+    setSessionCookie(res, token);
+    res.status(201).json({ user });
+  } catch (err) {
+    const msg = (err as Error).message;
+    const status = msg.includes('already exists') ? 409 : 400;
+    res.status(status).json({ error: msg });
+  }
+});
+
+app.post('/api/auth/login', (req: AuthedRequest, res) => {
+  const { email, password } = req.body ?? {};
+  const user = loginUser({
+    email: String(email ?? ''),
+    password: String(password ?? ''),
+  });
+  if (!user) {
+    res.status(401).json({ error: 'Invalid email or password' });
+    return;
+  }
+  const token = createSession(user.id);
+  setSessionCookie(res, token);
+  res.json({ user });
+});
+
+app.post('/api/auth/logout', (req: AuthedRequest, res) => {
+  const cookies = parseCookies(req.headers.cookie);
+  const token = cookies[SESSION_COOKIE];
+  if (token) deleteSession(token);
+  res.clearCookie(SESSION_COOKIE, { path: '/' });
+  res.status(204).end();
+});
+
+app.get('/api/boards', requireAuth, (req: AuthedRequest, res) => {
+  res.json(listBoards(req.user!.id));
+});
+
+app.post('/api/boards', requireAuth, (req: AuthedRequest, res) => {
   const { name, description } = req.body ?? {};
-  const board = createBoard(String(name ?? 'Untitled Board'), String(description ?? ''));
+  const board = createBoard(
+    req.user!.id,
+    String(name ?? 'Untitled Board'),
+    String(description ?? '')
+  );
   res.status(201).json(board);
 });
 
-app.get('/api/boards/:boardId', (req, res) => {
-  const board = getBoard(req.params.boardId);
+app.get('/api/boards/:boardId', requireAuth, (req: AuthedRequest, res) => {
+  const board = getBoard(String(req.params.boardId), req.user!.id);
   if (!board) {
     res.status(404).json({ error: 'Board not found' });
     return;
@@ -46,8 +141,8 @@ app.get('/api/boards/:boardId', (req, res) => {
   res.json(board);
 });
 
-app.patch('/api/boards/:boardId', (req, res) => {
-  const updated = updateBoard(req.params.boardId, req.body ?? {});
+app.patch('/api/boards/:boardId', requireAuth, (req: AuthedRequest, res) => {
+  const updated = updateBoard(String(req.params.boardId), req.user!.id, req.body ?? {});
   if (!updated) {
     res.status(404).json({ error: 'Board not found' });
     return;
@@ -55,9 +150,9 @@ app.patch('/api/boards/:boardId', (req, res) => {
   res.json(updated);
 });
 
-app.delete('/api/boards/:boardId', (req, res) => {
+app.delete('/api/boards/:boardId', requireAuth, (req: AuthedRequest, res) => {
   try {
-    const ok = deleteBoard(req.params.boardId);
+    const ok = deleteBoard(String(req.params.boardId), req.user!.id);
     if (!ok) {
       res.status(404).json({ error: 'Board not found' });
       return;
@@ -68,35 +163,42 @@ app.delete('/api/boards/:boardId', (req, res) => {
   }
 });
 
-app.get('/api/boards/:boardId/export', (req, res) => {
-  const board = getBoard(req.params.boardId);
+app.get('/api/boards/:boardId/export', requireAuth, (req: AuthedRequest, res) => {
+  const board = getBoard(String(req.params.boardId), req.user!.id);
   if (!board) {
     res.status(404).json({ error: 'Board not found' });
     return;
   }
-  const safeName = board.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'board';
+  const safeName =
+    board.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'board';
   res.setHeader('Content-Disposition', `attachment; filename="${safeName}-export.json"`);
   res.json({ exportedAt: new Date().toISOString(), board });
 });
 
-app.post('/api/boards/:boardId/columns', (req, res) => {
-  const board = getBoard(req.params.boardId);
-  if (!board) {
+app.post('/api/boards/:boardId/columns', requireAuth, (req: AuthedRequest, res) => {
+  const boardId = String(req.params.boardId);
+  if (!isBoardOwnedBy(boardId, req.user!.id)) {
     res.status(404).json({ error: 'Board not found' });
     return;
   }
   const { title, wipLimit, isDone } = req.body ?? {};
-  const col = createColumn(req.params.boardId, {
+  const col = createColumn(boardId, {
     title: String(title ?? 'New Column'),
-    wipLimit: wipLimit === null || wipLimit === undefined || wipLimit === '' ? null : Number(wipLimit),
+    wipLimit:
+      wipLimit === null || wipLimit === undefined || wipLimit === '' ? null : Number(wipLimit),
     isDone: Boolean(isDone),
   });
   res.status(201).json(col);
 });
 
-app.patch('/api/columns/:columnId', (req, res) => {
+app.patch('/api/columns/:columnId', requireAuth, (req: AuthedRequest, res) => {
+  const columnId = String(req.params.columnId);
+  if (!isColumnOwnedBy(columnId, req.user!.id)) {
+    res.status(404).json({ error: 'Column not found' });
+    return;
+  }
   const { title, wipLimit, isDone } = req.body ?? {};
-  const updated = updateColumn(req.params.columnId, {
+  const updated = updateColumn(columnId, {
     title: title !== undefined ? String(title) : undefined,
     wipLimit:
       wipLimit !== undefined
@@ -113,9 +215,14 @@ app.patch('/api/columns/:columnId', (req, res) => {
   res.json(updated);
 });
 
-app.delete('/api/columns/:columnId', (req, res) => {
+app.delete('/api/columns/:columnId', requireAuth, (req: AuthedRequest, res) => {
+  const columnId = String(req.params.columnId);
+  if (!isColumnOwnedBy(columnId, req.user!.id)) {
+    res.status(404).json({ error: 'Column not found' });
+    return;
+  }
   try {
-    const ok = deleteColumn(req.params.columnId);
+    const ok = deleteColumn(columnId);
     if (!ok) {
       res.status(404).json({ error: 'Column not found' });
       return;
@@ -126,12 +233,18 @@ app.delete('/api/columns/:columnId', (req, res) => {
   }
 });
 
-app.post('/api/tasks', (req, res) => {
+app.post('/api/tasks', requireAuth, (req: AuthedRequest, res) => {
   try {
     const body = req.body ?? {};
+    const boardId = String(body.boardId);
+    const columnId = String(body.columnId);
+    if (!isBoardOwnedBy(boardId, req.user!.id) || !isColumnOwnedBy(columnId, req.user!.id)) {
+      res.status(404).json({ error: 'Board or column not found' });
+      return;
+    }
     const task = createTask({
-      boardId: String(body.boardId),
-      columnId: String(body.columnId),
+      boardId,
+      columnId,
       title: String(body.title ?? ''),
       description: body.description !== undefined ? String(body.description) : undefined,
       priority: body.priority,
@@ -148,9 +261,18 @@ app.post('/api/tasks', (req, res) => {
   }
 });
 
-app.patch('/api/tasks/:taskId', (req, res) => {
+app.patch('/api/tasks/:taskId', requireAuth, (req: AuthedRequest, res) => {
+  const taskId = String(req.params.taskId);
+  if (!isTaskOwnedBy(taskId, req.user!.id)) {
+    res.status(404).json({ error: 'Task not found' });
+    return;
+  }
+  if (req.body?.columnId && !isColumnOwnedBy(String(req.body.columnId), req.user!.id)) {
+    res.status(404).json({ error: 'Target column not found' });
+    return;
+  }
   try {
-    const updated = updateTask(req.params.taskId, req.body ?? {});
+    const updated = updateTask(taskId, req.body ?? {});
     if (!updated) {
       res.status(404).json({ error: 'Task not found' });
       return;
@@ -161,10 +283,15 @@ app.patch('/api/tasks/:taskId', (req, res) => {
   }
 });
 
-app.post('/api/tasks/:taskId/move', (req, res) => {
+app.post('/api/tasks/:taskId/move', requireAuth, (req: AuthedRequest, res) => {
+  const taskId = String(req.params.taskId);
+  const { columnId, position } = req.body ?? {};
+  if (!isTaskOwnedBy(taskId, req.user!.id) || !isColumnOwnedBy(String(columnId), req.user!.id)) {
+    res.status(404).json({ error: 'Task or target column not found' });
+    return;
+  }
   try {
-    const { columnId, position } = req.body ?? {};
-    const moved = moveTask(req.params.taskId, String(columnId), Number(position ?? 0));
+    const moved = moveTask(taskId, String(columnId), Number(position ?? 0));
     if (!moved) {
       res.status(404).json({ error: 'Task not found' });
       return;
@@ -175,8 +302,13 @@ app.post('/api/tasks/:taskId/move', (req, res) => {
   }
 });
 
-app.delete('/api/tasks/:taskId', (req, res) => {
-  const ok = deleteTask(req.params.taskId);
+app.delete('/api/tasks/:taskId', requireAuth, (req: AuthedRequest, res) => {
+  const taskId = String(req.params.taskId);
+  if (!isTaskOwnedBy(taskId, req.user!.id)) {
+    res.status(404).json({ error: 'Task not found' });
+    return;
+  }
+  const ok = deleteTask(taskId);
   if (!ok) {
     res.status(404).json({ error: 'Task not found' });
     return;
@@ -184,18 +316,28 @@ app.delete('/api/tasks/:taskId', (req, res) => {
   res.status(204).end();
 });
 
-app.post('/api/tasks/:taskId/subtasks', (req, res) => {
-  const task = getTask(req.params.taskId);
+app.post('/api/tasks/:taskId/subtasks', requireAuth, (req: AuthedRequest, res) => {
+  const taskId = String(req.params.taskId);
+  if (!isTaskOwnedBy(taskId, req.user!.id)) {
+    res.status(404).json({ error: 'Task not found' });
+    return;
+  }
+  const task = getTask(taskId);
   if (!task) {
     res.status(404).json({ error: 'Task not found' });
     return;
   }
-  const sub = addSubtask(req.params.taskId, String(req.body?.title ?? ''));
+  const sub = addSubtask(taskId, String(req.body?.title ?? ''));
   res.status(201).json(sub);
 });
 
-app.patch('/api/subtasks/:subtaskId', (req, res) => {
-  const updated = updateSubtask(req.params.subtaskId, req.body ?? {});
+app.patch('/api/subtasks/:subtaskId', requireAuth, (req: AuthedRequest, res) => {
+  const subtaskId = String(req.params.subtaskId);
+  if (!isSubtaskOwnedBy(subtaskId, req.user!.id)) {
+    res.status(404).json({ error: 'Subtask not found' });
+    return;
+  }
+  const updated = updateSubtask(subtaskId, req.body ?? {});
   if (!updated) {
     res.status(404).json({ error: 'Subtask not found' });
     return;
@@ -203,8 +345,13 @@ app.patch('/api/subtasks/:subtaskId', (req, res) => {
   res.json(updated);
 });
 
-app.delete('/api/subtasks/:subtaskId', (req, res) => {
-  const ok = deleteSubtask(req.params.subtaskId);
+app.delete('/api/subtasks/:subtaskId', requireAuth, (req: AuthedRequest, res) => {
+  const subtaskId = String(req.params.subtaskId);
+  if (!isSubtaskOwnedBy(subtaskId, req.user!.id)) {
+    res.status(404).json({ error: 'Subtask not found' });
+    return;
+  }
+  const ok = deleteSubtask(subtaskId);
   if (!ok) {
     res.status(404).json({ error: 'Subtask not found' });
     return;

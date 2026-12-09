@@ -1,7 +1,8 @@
-import type { Board, BoardSummary, Column, Priority, Subtask, Task } from '../shared/types';
+import type { Board, BoardSummary, Column, Priority, Subtask, Task, User } from '../shared/types';
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
     ...init,
   });
@@ -20,6 +21,19 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  me: () => request<{ user: User | null }>('/api/auth/me'),
+  register: (input: { name: string; email: string; password: string }) =>
+    request<{ user: User }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  login: (input: { email: string; password: string }) =>
+    request<{ user: User }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
+
   listBoards: () => request<BoardSummary[]>('/api/boards'),
   getBoard: (boardId: string) => request<Board>(`/api/boards/${boardId}`),
   createBoard: (name: string, description = '') =>
