@@ -1,6 +1,8 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { createServer } from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { WebSocket, WebSocketServer } from 'ws';
 import type { User } from '../shared/types.ts';
 import { parseCookies } from './auth.ts';
 import {
@@ -16,8 +18,10 @@ import {
   deleteSubtask,
   deleteTask,
   getBoard,
+  getColumnBoardId,
   getSessionUser,
   getTask,
+  getTaskIdForSubtask,
   canAccessBoard,
   isBoardAdmin,
   isColumnOwnedBy,
@@ -73,6 +77,67 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
 const app = express();
 app.use(express.json({ limit: '2mb' }));
 app.use(attachUser);
+
+const server = createServer(app);
+const webSocketServer = new WebSocketServer({ noServer: true });
+const boardSockets = new Map<string, Set<WebSocket>>();
+
+function broadcastBoardChange(boardId: string, deleted = false) {
+  const sockets = boardSockets.get(boardId);
+  if (!sockets) return;
+  const message = JSON.stringify({
+    type: deleted ? 'board.deleted' : 'board.updated',
+    boardId,
+  });
+  for (const socket of sockets) {
+    if (socket.readyState === WebSocket.OPEN) socket.send(message);
+  }
+}
+
+server.on('upgrade', (request, socket, head) => {
+  const origin = request.headers.origin;
+  const host = request.headers.host;
+  const url = new URL(request.url ?? '/', 'http://localhost');
+  const boardId = url.searchParams.get('boardId');
+  const token = parseCookies(request.headers.cookie)[SESSION_COOKIE];
+  const user = token ? getSessionUser(token) : null;
+  let originMatchesHost = false;
+  if (origin && host) {
+    try {
+      originMatchesHost = new URL(origin).host.toLowerCase() === host.toLowerCase();
+    } catch {
+      originMatchesHost = false;
+    }
+  }
+
+  if (
+    url.pathname !== '/ws' ||
+    !originMatchesHost ||
+    !boardId ||
+    !user ||
+    !canAccessBoard(boardId, user.id)
+  ) {
+    socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+
+  webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
+    const sockets = boardSockets.get(boardId) ?? new Set<WebSocket>();
+    sockets.add(webSocket);
+    boardSockets.set(boardId, sockets);
+
+    const removeSocket = () => {
+      sockets.delete(webSocket);
+      if (sockets.size === 0) boardSockets.delete(boardId);
+    };
+    webSocket.on('close', removeSocket);
+    webSocket.on('error', (error) => {
+      console.warn('Workflow WebSocket error:', error.message);
+      removeSocket();
+    });
+  });
+});
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
@@ -203,6 +268,7 @@ app.patch('/api/boards/:boardId', requireAuth, (req: AuthedRequest, res) => {
     res.status(404).json({ error: 'Board not found' });
     return;
   }
+  broadcastBoardChange(updated.id);
   res.json(updated);
 });
 
@@ -218,6 +284,7 @@ app.delete('/api/boards/:boardId', requireAuth, (req: AuthedRequest, res) => {
       res.status(404).json({ error: 'Board not found' });
       return;
     }
+    broadcastBoardChange(boardId, true);
     res.status(204).end();
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
@@ -249,6 +316,7 @@ app.post('/api/boards/:boardId/columns', requireAuth, (req: AuthedRequest, res) 
       wipLimit === null || wipLimit === undefined || wipLimit === '' ? null : Number(wipLimit),
     isDone: Boolean(isDone),
   });
+  broadcastBoardChange(boardId);
   res.status(201).json(col);
 });
 
@@ -273,6 +341,7 @@ app.patch('/api/columns/:columnId', requireAuth, (req: AuthedRequest, res) => {
     res.status(404).json({ error: 'Column not found' });
     return;
   }
+  broadcastBoardChange(updated.boardId);
   res.json(updated);
 });
 
@@ -283,11 +352,13 @@ app.delete('/api/columns/:columnId', requireAuth, (req: AuthedRequest, res) => {
     return;
   }
   try {
+    const boardId = getColumnBoardId(columnId);
     const ok = deleteColumn(columnId);
     if (!ok) {
       res.status(404).json({ error: 'Column not found' });
       return;
     }
+    if (boardId) broadcastBoardChange(boardId);
     res.status(204).end();
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
@@ -316,6 +387,7 @@ app.post('/api/tasks', requireAuth, (req: AuthedRequest, res) => {
       tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
       atTop: Boolean(body.atTop),
     });
+    broadcastBoardChange(boardId);
     res.status(201).json(task);
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
@@ -338,6 +410,7 @@ app.patch('/api/tasks/:taskId', requireAuth, (req: AuthedRequest, res) => {
       res.status(404).json({ error: 'Task not found' });
       return;
     }
+    broadcastBoardChange(updated.boardId);
     res.json(updated);
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
@@ -357,6 +430,7 @@ app.post('/api/tasks/:taskId/move', requireAuth, (req: AuthedRequest, res) => {
       res.status(404).json({ error: 'Task not found' });
       return;
     }
+    broadcastBoardChange(moved.boardId);
     res.json(moved);
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
@@ -369,11 +443,13 @@ app.delete('/api/tasks/:taskId', requireAuth, (req: AuthedRequest, res) => {
     res.status(404).json({ error: 'Task not found' });
     return;
   }
+  const task = getTask(taskId);
   const ok = deleteTask(taskId);
   if (!ok) {
     res.status(404).json({ error: 'Task not found' });
     return;
   }
+  if (task) broadcastBoardChange(task.boardId);
   res.status(204).end();
 });
 
@@ -389,6 +465,7 @@ app.post('/api/tasks/:taskId/subtasks', requireAuth, (req: AuthedRequest, res) =
     return;
   }
   const sub = addSubtask(taskId, String(req.body?.title ?? ''));
+  broadcastBoardChange(task.boardId);
   res.status(201).json(sub);
 });
 
@@ -398,11 +475,14 @@ app.patch('/api/subtasks/:subtaskId', requireAuth, (req: AuthedRequest, res) => 
     res.status(404).json({ error: 'Subtask not found' });
     return;
   }
+  const taskId = getTaskIdForSubtask(subtaskId);
+  const task = taskId ? getTask(taskId) : null;
   const updated = updateSubtask(subtaskId, req.body ?? {});
   if (!updated) {
     res.status(404).json({ error: 'Subtask not found' });
     return;
   }
+  if (task) broadcastBoardChange(task.boardId);
   res.json(updated);
 });
 
@@ -412,11 +492,14 @@ app.delete('/api/subtasks/:subtaskId', requireAuth, (req: AuthedRequest, res) =>
     res.status(404).json({ error: 'Subtask not found' });
     return;
   }
+  const taskId = getTaskIdForSubtask(subtaskId);
+  const task = taskId ? getTask(taskId) : null;
   const ok = deleteSubtask(subtaskId);
   if (!ok) {
     res.status(404).json({ error: 'Subtask not found' });
     return;
   }
+  if (task) broadcastBoardChange(task.boardId);
   res.status(204).end();
 });
 
@@ -429,6 +512,6 @@ if (fs.existsSync(DIST_DIR)) {
 }
 
 const PORT = Number(process.env.PORT ?? 3001);
-app.listen(PORT, () => {
+server.listen(PORT, () => {
   console.log(`Cadence server listening on http://localhost:${PORT}`);
 });

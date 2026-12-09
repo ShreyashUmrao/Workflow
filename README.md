@@ -9,6 +9,7 @@ A clean, keyboard-first task workflow board built with React, TypeScript, Expres
 - **Keyboard-First Speed**: `Ctrl/Cmd+K` Command Palette, `C` / `N` quick add, `J` / `K` navigation, `H` / `L` column moves, `F` focus star, `Enter` task drawer, and `?` shortcuts sheet.
 - **Zero-Config Local Persistence**: Data is stored locally in `data/cadence.db` with one-click JSON export.
 - **Private Workflows**: New accounts start with no boards. Workflows are private to their creator; owners can share an invite link and approve or decline join requests before access is granted.
+- **Live Collaboration**: Authorized workflow members receive board updates over WebSockets, including task moves, without refreshing the page.
 - **Light & Dark Studio Themes**: Minimal Linear/Notion-inspired interface.
 
 ## Getting Started
