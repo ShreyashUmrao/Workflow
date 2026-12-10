@@ -121,7 +121,7 @@ export function BoardView({
       onDragStart={handleDragStart}
       onDragEnd={handleDragEnd}
     >
-      <div className="flex-1 overflow-x-auto overflow-y-hidden px-5 py-4">
+      <div className="flex-1 overflow-x-auto overflow-y-hidden px-3 py-4 sm:px-5">
         <div className="flex items-start gap-3.5 h-full">
           {board.columns.map((column, idx) => {
             const totalInColumn = board.tasks.filter((t) => t.columnId === column.id).length;

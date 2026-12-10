@@ -94,15 +94,15 @@ export function TopBar({
 
   return (
     <header
-      className="border-b px-5 py-2.5 flex flex-col gap-2.5 shrink-0"
+      className="border-b px-3 py-2.5 flex flex-col gap-2.5 shrink-0 sm:px-5"
       style={{
         backgroundColor: 'var(--bg-surface)',
         borderColor: 'var(--border-subtle)',
       }}
     >
       {/* Row 1: Brand / Board switcher / View switch / Primary actions */}
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex items-center gap-3 min-w-0">
+      <div className="flex items-center justify-between gap-2 flex-wrap sm:gap-3">
+        <div className="flex items-center gap-3 min-w-0 flex-wrap">
           {/* Brand mark */}
           <div className="flex items-center gap-2 shrink-0">
             <div
@@ -288,7 +288,7 @@ export function TopBar({
         </div>
 
         {/* Right Controls */}
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
           <div className="relative">
             <button
               type="button"
