@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Board, BoardSummary, Column, Priority, Task, User } from '../shared/types';
+import type { Board, BoardMember, BoardSummary, Column, Priority, Task, User } from '../shared/types';
 import { api } from './api';
 import { AuthScreen } from './components/AuthScreen';
 import { BoardView } from './components/BoardView';
@@ -27,6 +27,7 @@ export function App() {
   const inviteHandled = useRef(false);
   const [boards, setBoards] = useState<BoardSummary[]>([]);
   const [board, setBoard] = useState<Board | null>(null);
+  const [boardMembers, setBoardMembers] = useState<BoardMember[]>([]);
   const [loading, setLoading] = useState(false);
   const [accessOpen, setAccessOpen] = useState(false);
   const [inviteNotice, setInviteNotice] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
@@ -161,6 +162,7 @@ export function App() {
     let refreshTimer = 0;
     let socket: WebSocket | null = null;
     const boardId = board.id;
+    setBoardMembers([]);
 
     function scheduleBoardRefresh() {
       window.clearTimeout(refreshTimer);
@@ -188,9 +190,12 @@ export function App() {
           const message = JSON.parse(String(event.data)) as {
             type?: string;
             boardId?: string;
+            members?: BoardMember[];
           };
           if (message.boardId !== boardId) return;
-          if (message.type === 'board.deleted') {
+          if (message.type === 'board.presence' && Array.isArray(message.members)) {
+            setBoardMembers(message.members);
+          } else if (message.type === 'board.deleted') {
             void loadInitialWorkspace().catch((err: Error) => {
               showToast(`Unable to refresh workflows: ${err.message}`, 'warn');
             });
@@ -454,6 +459,7 @@ export function App() {
         user={user}
         boards={boards}
         currentBoard={board}
+        members={boardMembers}
         viewMode={viewMode}
         theme={theme}
         filters={filters}

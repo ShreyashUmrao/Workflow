@@ -62,3 +62,10 @@ export interface BoardSummary {
   taskCount: number;
   isOwner: boolean;
 }
+
+export interface BoardMember {
+  userId: string;
+  name: string;
+  email: string;
+  isOnline: boolean;
+}

@@ -17,13 +17,14 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { Board, BoardSummary, Priority, User } from '../../shared/types';
+import type { Board, BoardMember, BoardSummary, Priority, User } from '../../shared/types';
 import { DEFAULT_FILTERS, hasActiveFilters, type Filters } from '../utils/workflow';
 
 interface TopBarProps {
   user: User;
   boards: BoardSummary[];
   currentBoard: Board | null;
+  members: BoardMember[];
   viewMode: 'board' | 'focus';
   theme: 'light' | 'dark';
   filters: Filters;
@@ -47,6 +48,7 @@ export function TopBar({
   user,
   boards,
   currentBoard,
+  members,
   viewMode,
   theme,
   filters,
@@ -67,6 +69,7 @@ export function TopBar({
 }: TopBarProps) {
   const [boardMenuOpen, setBoardMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [membersOpen, setMembersOpen] = useState(false);
   const [creatingBoard, setCreatingBoard] = useState(false);
   const [newBoardName, setNewBoardName] = useState('');
 
@@ -74,6 +77,7 @@ export function TopBar({
 
   const filtered = hasActiveFilters(filters);
   const ownedBoardCount = boards.filter((board) => board.isOwner).length;
+  const onlineCount = members.filter((member) => member.isOnline).length;
 
   async function handleCreateBoard(e: React.FormEvent) {
     e.preventDefault();
@@ -282,6 +286,73 @@ export function TopBar({
 
         {/* Right Controls */}
         <div className="flex items-center gap-2">
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setMembersOpen((open) => !open)}
+              aria-expanded={membersOpen}
+              aria-label={`Board members: ${onlineCount} online`}
+              className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs hover:bg-[var(--bg-muted)] transition-colors"
+              style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>{onlineCount} online</span>
+            </button>
+            {membersOpen && (
+              <>
+                <div className="fixed inset-0 z-30" onClick={() => setMembersOpen(false)} />
+                <div
+                  className="absolute right-0 top-9 z-40 w-64 rounded-xl border p-2 shadow-lg"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-strong)',
+                    boxShadow: 'var(--shadow-modal)',
+                  }}
+                >
+                  <div className="flex items-center justify-between px-2 py-1.5">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                      Board members
+                    </span>
+                    <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                      {onlineCount} online
+                    </span>
+                  </div>
+                  {members.length === 0 ? (
+                    <p className="px-2 py-3 text-xs" style={{ color: 'var(--text-muted)' }}>
+                      Loading member presence...
+                    </p>
+                  ) : (
+                    <ul className="max-h-64 overflow-y-auto">
+                      {members.map((member) => (
+                        <li key={member.userId} className="flex items-center gap-2.5 rounded-lg px-2 py-2">
+                          <span
+                            className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold"
+                            style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                          >
+                            {(member.name.trim()[0] || member.email[0] || 'U').toUpperCase()}
+                            <span
+                              className={`absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 ${
+                                member.isOnline ? 'bg-emerald-500' : 'bg-slate-400'
+                              }`}
+                              style={{ borderColor: 'var(--bg-surface)' }}
+                            />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
+                              {member.name}{member.userId === user.id ? ' (you)' : ''}
+                            </span>
+                            <span className="block text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                              {member.isOnline ? 'Online' : 'Offline'}
+                            </span>
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
           {currentBoard?.isOwner && (
             <button
               type="button"
