@@ -71,3 +71,14 @@ export interface BoardMember {
   email: string;
   isOnline: boolean;
 }
+
+export interface BoardActivityEvent {
+  id: string;
+  boardId: string;
+  actorId: string;
+  actorName: string;
+  action: string;
+  summary: string;
+  createdAt: string;
+  snapshot: Board;
+}

@@ -30,6 +30,7 @@ import {
   isSubtaskOwnedBy,
   isTaskOwnedBy,
   listBoards,
+  listBoardActivity,
   listBoardMembers,
   listBoardJoinRequests,
   loginUser,
@@ -38,6 +39,7 @@ import {
   requestBoardJoin,
   resolveBoardJoinRequest,
   releaseTaskClaim,
+  recordBoardActivity,
   updateBoard,
   updateColumn,
   updateSubtask,
@@ -143,6 +145,16 @@ function broadcastBoardChange(boardId: string, deleted = false) {
   for (const { socket } of sockets) {
     if (socket.readyState === WebSocket.OPEN) socket.send(message);
   }
+}
+
+function logBoardActivity(
+  boardId: string,
+  user: User,
+  action: string,
+  summary: string
+) {
+  recordBoardActivity(boardId, user.id, action, summary);
+  broadcastBoardChange(boardId);
 }
 
 function closeUserBoardSockets(userId: string) {
@@ -280,6 +292,7 @@ app.post('/api/boards', requireAuth, (req: AuthedRequest, res) => {
     String(name ?? 'Untitled Board'),
     String(description ?? '')
   );
+  logBoardActivity(board.id, req.user!, 'board.created', `Created workflow "${board.name}"`);
   res.status(201).json(board);
 });
 
@@ -330,13 +343,24 @@ app.get('/api/boards/:boardId', requireAuth, (req: AuthedRequest, res) => {
   res.json(board);
 });
 
+app.get('/api/boards/:boardId/activity', requireAuth, (req: AuthedRequest, res) => {
+  const requestedLimit = Number(req.query.limit ?? 100);
+  const limit = Number.isFinite(requestedLimit) ? Math.trunc(requestedLimit) : 100;
+  const activity = listBoardActivity(String(req.params.boardId), req.user!.id, limit);
+  if (!activity) {
+    res.status(404).json({ error: 'Board not found' });
+    return;
+  }
+  res.json(activity);
+});
+
 app.patch('/api/boards/:boardId', requireAuth, (req: AuthedRequest, res) => {
   const updated = updateBoard(String(req.params.boardId), req.user!.id, req.body ?? {});
   if (!updated) {
     res.status(404).json({ error: 'Board not found' });
     return;
   }
-  broadcastBoardChange(updated.id);
+  logBoardActivity(updated.id, req.user!, 'board.updated', `Updated workflow "${updated.name}"`);
   res.json(updated);
 });
 
@@ -384,7 +408,7 @@ app.post('/api/boards/:boardId/columns', requireAuth, (req: AuthedRequest, res) 
       wipLimit === null || wipLimit === undefined || wipLimit === '' ? null : Number(wipLimit),
     isDone: Boolean(isDone),
   });
-  broadcastBoardChange(boardId);
+  logBoardActivity(boardId, req.user!, 'column.created', `Added column "${col.title}"`);
   res.status(201).json(col);
 });
 
@@ -409,7 +433,7 @@ app.patch('/api/columns/:columnId', requireAuth, (req: AuthedRequest, res) => {
     res.status(404).json({ error: 'Column not found' });
     return;
   }
-  broadcastBoardChange(updated.boardId);
+  logBoardActivity(updated.boardId, req.user!, 'column.updated', `Updated column "${updated.title}"`);
   res.json(updated);
 });
 
@@ -426,7 +450,7 @@ app.delete('/api/columns/:columnId', requireAuth, (req: AuthedRequest, res) => {
       res.status(404).json({ error: 'Column not found' });
       return;
     }
-    if (boardId) broadcastBoardChange(boardId);
+    if (boardId) logBoardActivity(boardId, req.user!, 'column.deleted', 'Deleted a column');
     res.status(204).end();
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
@@ -455,7 +479,7 @@ app.post('/api/tasks', requireAuth, (req: AuthedRequest, res) => {
       tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
       atTop: Boolean(body.atTop),
     });
-    broadcastBoardChange(boardId);
+    logBoardActivity(boardId, req.user!, 'task.created', `Created task "${task.title}"`);
     res.status(201).json(task);
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
@@ -476,7 +500,7 @@ app.post('/api/tasks/:taskId/claim', requireAuth, (req: AuthedRequest, res) => {
     });
     return;
   }
-  broadcastBoardChange(task.boardId);
+  logBoardActivity(task.boardId, req.user!, 'task.claimed', `Started working on "${task.title}"`);
   res.json(task);
 });
 
@@ -489,7 +513,7 @@ app.delete('/api/tasks/:taskId/claim', requireAuth, (req: AuthedRequest, res) =>
   if (!requireTaskClaim(taskId, req.user!.id, res)) return;
   releaseTaskClaim(taskId, req.user!.id);
   const task = getTask(taskId);
-  if (task) broadcastBoardChange(task.boardId);
+  if (task) logBoardActivity(task.boardId, req.user!, 'task.released', `Released "${task.title}"`);
   res.json(task);
 });
 
@@ -505,12 +529,19 @@ app.patch('/api/tasks/:taskId', requireAuth, (req: AuthedRequest, res) => {
     return;
   }
   try {
+    const previousTask = getTask(taskId);
     const updated = updateTask(taskId, req.body ?? {});
     if (!updated) {
       res.status(404).json({ error: 'Task not found' });
       return;
     }
-    broadcastBoardChange(updated.boardId);
+    const moved = previousTask && previousTask.columnId !== updated.columnId;
+    logBoardActivity(
+      updated.boardId,
+      req.user!,
+      moved ? 'task.moved' : 'task.updated',
+      moved ? `Moved "${updated.title}" to another column` : `Updated task "${updated.title}"`
+    );
     res.json(updated);
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
@@ -535,7 +566,7 @@ app.post('/api/tasks/:taskId/move', requireAuth, (req: AuthedRequest, res) => {
       res.status(404).json({ error: 'Task not found' });
       return;
     }
-    broadcastBoardChange(moved.boardId);
+    logBoardActivity(moved.boardId, req.user!, 'task.moved', `Moved "${moved.title}" to another column`);
     res.json(moved);
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
@@ -555,7 +586,7 @@ app.delete('/api/tasks/:taskId', requireAuth, (req: AuthedRequest, res) => {
     res.status(404).json({ error: 'Task not found' });
     return;
   }
-  if (task) broadcastBoardChange(task.boardId);
+  if (task) logBoardActivity(task.boardId, req.user!, 'task.deleted', `Deleted task "${task.title}"`);
   res.status(204).end();
 });
 
@@ -572,7 +603,7 @@ app.post('/api/tasks/:taskId/subtasks', requireAuth, (req: AuthedRequest, res) =
     return;
   }
   const sub = addSubtask(taskId, String(req.body?.title ?? ''));
-  broadcastBoardChange(task.boardId);
+  logBoardActivity(task.boardId, req.user!, 'subtask.created', `Added a subtask to "${task.title}"`);
   res.status(201).json(sub);
 });
 
@@ -594,7 +625,7 @@ app.patch('/api/subtasks/:subtaskId', requireAuth, (req: AuthedRequest, res) => 
     res.status(404).json({ error: 'Subtask not found' });
     return;
   }
-  if (task) broadcastBoardChange(task.boardId);
+  if (task) logBoardActivity(task.boardId, req.user!, 'subtask.updated', `Updated a subtask in "${task.title}"`);
   res.json(updated);
 });
 
@@ -616,7 +647,7 @@ app.delete('/api/subtasks/:subtaskId', requireAuth, (req: AuthedRequest, res) =>
     res.status(404).json({ error: 'Subtask not found' });
     return;
   }
-  if (task) broadcastBoardChange(task.boardId);
+  if (task) logBoardActivity(task.boardId, req.user!, 'subtask.deleted', `Deleted a subtask from "${task.title}"`);
   res.status(204).end();
 });
 
