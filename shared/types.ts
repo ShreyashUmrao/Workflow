@@ -32,6 +32,8 @@ export interface Task {
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
+  lockedByUserId: string | null;
+  lockedByName: string | null;
   subtasks: Subtask[];
 }
 

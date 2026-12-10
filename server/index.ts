@@ -12,6 +12,7 @@ import {
   createColumn,
   createSession,
   createTask,
+  claimTask,
   deleteBoard,
   deleteColumn,
   deleteSession,
@@ -22,6 +23,7 @@ import {
   getSessionUser,
   getTask,
   getTaskIdForSubtask,
+  isTaskClaimedByOther,
   canAccessBoard,
   isBoardAdmin,
   isColumnOwnedBy,
@@ -35,6 +37,7 @@ import {
   registerUser,
   requestBoardJoin,
   resolveBoardJoinRequest,
+  releaseTaskClaim,
   updateBoard,
   updateColumn,
   updateSubtask,
@@ -73,6 +76,15 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
     return;
   }
   next();
+}
+
+function requireTaskClaim(taskId: string, userId: string, res: Response): boolean {
+  if (!isTaskClaimedByOther(taskId, userId)) return true;
+  const task = getTask(taskId);
+  res.status(423).json({
+    error: `Task is frozen by ${task?.lockedByName ?? 'another member'}`,
+  });
+  return false;
 }
 
 const app = express();
@@ -450,12 +462,44 @@ app.post('/api/tasks', requireAuth, (req: AuthedRequest, res) => {
   }
 });
 
+app.post('/api/tasks/:taskId/claim', requireAuth, (req: AuthedRequest, res) => {
+  const taskId = String(req.params.taskId);
+  if (!isTaskOwnedBy(taskId, req.user!.id)) {
+    res.status(404).json({ error: 'Task not found' });
+    return;
+  }
+  const task = claimTask(taskId, req.user!.id);
+  if (!task) {
+    const currentTask = getTask(taskId);
+    res.status(409).json({
+      error: `Task is already frozen by ${currentTask?.lockedByName ?? 'another member'}`,
+    });
+    return;
+  }
+  broadcastBoardChange(task.boardId);
+  res.json(task);
+});
+
+app.delete('/api/tasks/:taskId/claim', requireAuth, (req: AuthedRequest, res) => {
+  const taskId = String(req.params.taskId);
+  if (!isTaskOwnedBy(taskId, req.user!.id)) {
+    res.status(404).json({ error: 'Task not found' });
+    return;
+  }
+  if (!requireTaskClaim(taskId, req.user!.id, res)) return;
+  releaseTaskClaim(taskId, req.user!.id);
+  const task = getTask(taskId);
+  if (task) broadcastBoardChange(task.boardId);
+  res.json(task);
+});
+
 app.patch('/api/tasks/:taskId', requireAuth, (req: AuthedRequest, res) => {
   const taskId = String(req.params.taskId);
   if (!isTaskOwnedBy(taskId, req.user!.id)) {
     res.status(404).json({ error: 'Task not found' });
     return;
   }
+  if (!requireTaskClaim(taskId, req.user!.id, res)) return;
   if (req.body?.columnId && !isColumnOwnedBy(String(req.body.columnId), req.user!.id)) {
     res.status(404).json({ error: 'Target column not found' });
     return;
@@ -476,7 +520,12 @@ app.patch('/api/tasks/:taskId', requireAuth, (req: AuthedRequest, res) => {
 app.post('/api/tasks/:taskId/move', requireAuth, (req: AuthedRequest, res) => {
   const taskId = String(req.params.taskId);
   const { columnId, position } = req.body ?? {};
-  if (!isTaskOwnedBy(taskId, req.user!.id) || !isColumnOwnedBy(String(columnId), req.user!.id)) {
+  if (!isTaskOwnedBy(taskId, req.user!.id)) {
+    res.status(404).json({ error: 'Task or target column not found' });
+    return;
+  }
+  if (!requireTaskClaim(taskId, req.user!.id, res)) return;
+  if (!isColumnOwnedBy(String(columnId), req.user!.id)) {
     res.status(404).json({ error: 'Task or target column not found' });
     return;
   }
@@ -499,6 +548,7 @@ app.delete('/api/tasks/:taskId', requireAuth, (req: AuthedRequest, res) => {
     res.status(404).json({ error: 'Task not found' });
     return;
   }
+  if (!requireTaskClaim(taskId, req.user!.id, res)) return;
   const task = getTask(taskId);
   const ok = deleteTask(taskId);
   if (!ok) {
@@ -515,6 +565,7 @@ app.post('/api/tasks/:taskId/subtasks', requireAuth, (req: AuthedRequest, res) =
     res.status(404).json({ error: 'Task not found' });
     return;
   }
+  if (!requireTaskClaim(taskId, req.user!.id, res)) return;
   const task = getTask(taskId);
   if (!task) {
     res.status(404).json({ error: 'Task not found' });
@@ -532,6 +583,11 @@ app.patch('/api/subtasks/:subtaskId', requireAuth, (req: AuthedRequest, res) => 
     return;
   }
   const taskId = getTaskIdForSubtask(subtaskId);
+  if (!taskId) {
+    res.status(404).json({ error: 'Subtask not found' });
+    return;
+  }
+  if (!requireTaskClaim(taskId, req.user!.id, res)) return;
   const task = taskId ? getTask(taskId) : null;
   const updated = updateSubtask(subtaskId, req.body ?? {});
   if (!updated) {
@@ -549,6 +605,11 @@ app.delete('/api/subtasks/:subtaskId', requireAuth, (req: AuthedRequest, res) =>
     return;
   }
   const taskId = getTaskIdForSubtask(subtaskId);
+  if (!taskId) {
+    res.status(404).json({ error: 'Subtask not found' });
+    return;
+  }
+  if (!requireTaskClaim(taskId, req.user!.id, res)) return;
   const task = taskId ? getTask(taskId) : null;
   const ok = deleteSubtask(subtaskId);
   if (!ok) {

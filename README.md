@@ -10,6 +10,7 @@ A clean, keyboard-first task workflow board built with React, TypeScript, Expres
 - **Zero-Config Local Persistence**: Data is stored locally in `data/cadence.db` with one-click JSON export.
 - **Private Workflows**: New accounts start with no boards. Workflows are private to their creator; owners can share an invite link and approve or decline join requests before access is granted.
 - **Live Collaboration**: Authorized workflow members receive board updates over WebSockets, including task moves, without refreshing the page.
+- **Task Claims**: Members can freeze a task while working on it; the claimant's name is shown to everyone, and other members cannot edit or move it until it is released.
 - **Light & Dark Studio Themes**: Minimal Linear/Notion-inspired interface.
 
 ## Getting Started

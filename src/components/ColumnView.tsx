@@ -12,6 +12,7 @@ interface ColumnViewProps {
   columnIndex: number;
   totalColumns: number;
   selectedTaskId: string | null;
+  currentUserId: string;
   onSelectTask: (taskId: string) => void;
   onOpenTask: (taskId: string) => void;
   onToggleFocus: (task: Task) => void;
@@ -31,6 +32,7 @@ export function ColumnView({
   columnIndex,
   totalColumns,
   selectedTaskId,
+  currentUserId,
   onSelectTask,
   onOpenTask,
   onToggleFocus,
@@ -320,8 +322,9 @@ export function ColumnView({
               task={task}
               column={column}
               isSelected={selectedTaskId === task.id}
-              canMoveLeft={columnIndex > 0}
-              canMoveRight={columnIndex < totalColumns - 1}
+              canMoveLeft={columnIndex > 0 && (!task.lockedByUserId || task.lockedByUserId === currentUserId)}
+              canMoveRight={columnIndex < totalColumns - 1 && (!task.lockedByUserId || task.lockedByUserId === currentUserId)}
+              currentUserId={currentUserId}
               onSelect={onSelectTask}
               onOpen={onOpenTask}
               onToggleFocus={onToggleFocus}

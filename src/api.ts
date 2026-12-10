@@ -122,6 +122,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ columnId, position }),
     }),
+  claimTask: (taskId: string) =>
+    request<Task>(`/api/tasks/${taskId}/claim`, { method: 'POST' }),
+  releaseTaskClaim: (taskId: string) =>
+    request<Task>(`/api/tasks/${taskId}/claim`, { method: 'DELETE' }),
   deleteTask: (taskId: string) =>
     request<void>(`/api/tasks/${taskId}`, { method: 'DELETE' }),
 

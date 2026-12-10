@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  LockKeyhole,
   Star,
 } from 'lucide-react';
 import type { Column, Task } from '../../shared/types';
@@ -18,6 +19,7 @@ interface TaskCardProps {
   isSelected: boolean;
   canMoveLeft: boolean;
   canMoveRight: boolean;
+  currentUserId: string;
   isOverlay?: boolean;
   onSelect: (taskId: string) => void;
   onOpen: (taskId: string) => void;
@@ -31,16 +33,20 @@ export function TaskCard({
   isSelected,
   canMoveLeft,
   canMoveRight,
+  currentUserId,
   isOverlay = false,
   onSelect,
   onOpen,
   onToggleFocus,
   onMoveDirection,
 }: TaskCardProps) {
+  const isFrozenByOther = Boolean(
+    task.lockedByUserId && task.lockedByUserId !== currentUserId
+  );
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: task.id,
     data: { type: 'task', task },
-    disabled: isOverlay,
+    disabled: isOverlay || isFrozenByOther,
   });
 
   const style = isOverlay
@@ -140,6 +146,7 @@ export function TaskCard({
               e.stopPropagation();
               onToggleFocus(task);
             }}
+            disabled={isFrozenByOther}
             title={task.isFocused ? 'Remove from Focus (F)' : 'Pin to Focus (F)'}
             className={`p-1 rounded transition-colors ${
               task.isFocused
@@ -161,6 +168,16 @@ export function TaskCard({
       >
         {task.title}
       </div>
+
+      {task.lockedByName && (
+        <div
+          className="mt-1.5 flex items-center gap-1 text-[10px]"
+          style={{ color: isFrozenByOther ? 'var(--accent)' : 'var(--text-muted)' }}
+        >
+          <LockKeyhole className="h-3 w-3 shrink-0" />
+          <span className="truncate">Working on: {task.lockedByName}</span>
+        </div>
+      )}
 
       {/* Blocked badge */}
       {task.isBlocked && (

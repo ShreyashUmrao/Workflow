@@ -4,6 +4,8 @@ import {
   Calendar,
   Check,
   Clock,
+  Lock,
+  LockOpen,
   Plus,
   Star,
   Tag,
@@ -15,8 +17,10 @@ import { getAgingInfo, offsetYmd, PRIORITY_META, todayYmd } from '../utils/workf
 
 interface TaskDrawerProps {
   task: Task | null;
+  currentUserId: string;
   columns: Column[];
   onClose: () => void;
+  onClaimTask: (taskId: string, claimed: boolean) => Promise<void>;
   onUpdateTask: (taskId: string, patch: Partial<Task>) => Promise<void>;
   onDeleteTask: (taskId: string) => Promise<void>;
   onAddSubtask: (taskId: string, title: string) => Promise<void>;
@@ -28,8 +32,10 @@ const PRIORITIES: Priority[] = ['urgent', 'high', 'medium', 'low'];
 
 export function TaskDrawer({
   task,
+  currentUserId,
   columns,
   onClose,
+  onClaimTask,
   onUpdateTask,
   onDeleteTask,
   onAddSubtask,
@@ -50,7 +56,7 @@ export function TaskDrawer({
       setNewSubtask('');
       setNewTag('');
     }
-  }, [task?.id]);
+  }, [task?.id, task?.lockedByUserId]);
 
   useEffect(() => {
     if (!task) return;
@@ -66,6 +72,9 @@ export function TaskDrawer({
   const currentCol = columns.find((c) => c.id === task.columnId);
   const aging = getAgingInfo(task.enteredColumnAt, Boolean(currentCol?.isDone));
   const doneSubs = task.subtasks.filter((s) => s.completed).length;
+  const isFrozenByOther = Boolean(
+    task.lockedByUserId && task.lockedByUserId !== currentUserId
+  );
 
   async function saveTitle() {
     const trimmed = title.trim();
@@ -130,6 +139,7 @@ export function TaskDrawer({
             <select
               value={task.columnId}
               onChange={(e) => void onUpdateTask(task.id, { columnId: e.target.value })}
+              disabled={isFrozenByOther}
               className="rounded-md border px-2.5 py-1 text-xs font-medium outline-none cursor-pointer focus:border-[var(--accent)]"
               style={{
                 backgroundColor: 'var(--bg-app)',
@@ -168,7 +178,26 @@ export function TaskDrawer({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
+              onClick={() => void onClaimTask(task.id, !task.lockedByUserId)}
+              disabled={isFrozenByOther}
+              className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60"
+              style={{
+                borderColor: task.lockedByUserId === currentUserId ? 'var(--accent)' : 'var(--border-subtle)',
+                color: task.lockedByUserId === currentUserId ? 'var(--accent)' : 'var(--text-secondary)',
+              }}
+              title={task.lockedByUserId === currentUserId ? 'Release task' : 'Freeze task for yourself'}
+            >
+              {task.lockedByUserId === currentUserId ? (
+                <LockOpen className="h-3.5 w-3.5" />
+              ) : (
+                <Lock className="h-3.5 w-3.5" />
+              )}
+              {task.lockedByUserId === currentUserId ? 'Release' : 'Work on this'}
+            </button>
+            <button
+              type="button"
               onClick={() => void onUpdateTask(task.id, { isFocused: !task.isFocused })}
+              disabled={isFrozenByOther}
               className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-xs font-medium transition-colors ${
                 task.isFocused
                   ? 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400'
@@ -186,6 +215,7 @@ export function TaskDrawer({
                 await onDeleteTask(task.id);
                 onClose();
               }}
+              disabled={isFrozenByOther}
               title="Delete task"
               className="p-1.5 rounded-md hover:bg-rose-500/10 text-[var(--text-muted)] hover:text-rose-500 transition-colors"
             >
@@ -205,7 +235,16 @@ export function TaskDrawer({
         </div>
 
         {/* Scrollable Body */}
-        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
+        {isFrozenByOther && (
+          <div className="mx-5 mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+            Frozen by <strong>{task.lockedByName ?? 'another member'}</strong>. You can view this task, but only they can edit it or release it.
+          </div>
+        )}
+        <fieldset
+          disabled={isFrozenByOther}
+          className="m-0 min-h-0 flex-1 overflow-y-auto border-0 p-0 disabled:cursor-not-allowed"
+        >
+        <div className="px-5 py-4 space-y-5">
           {/* Editable Title */}
           <input
             value={title}
@@ -494,6 +533,7 @@ export function TaskDrawer({
             </div>
           </div>
         </div>
+        </fieldset>
       </aside>
     </div>
   );
