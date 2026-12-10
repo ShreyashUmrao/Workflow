@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import type { Board, BoardSummary, Column, Priority, Subtask, Task, User } from '../shared/types.ts';
+import type { Board, BoardMember, BoardSummary, Column, Priority, Subtask, Task, User } from '../shared/types.ts';
 import { createRawSessionToken, hashPassword, hashSessionToken, verifyPassword } from './auth.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -453,6 +453,26 @@ export function isBoardAdmin(boardId: string, userId: string): boolean {
     .prepare('SELECT 1 AS ok FROM boards WHERE id = ? AND user_id = ?')
     .get(boardId, userId);
   return Boolean(row);
+}
+
+export function listBoardMembers(boardId: string): Omit<BoardMember, 'isOnline'>[] {
+  const rows = db
+    .prepare(
+      `SELECT u.id, u.name, u.email FROM boards b
+       INNER JOIN users u ON u.id = b.user_id
+       WHERE b.id = ?
+       UNION
+       SELECT u.id, u.name, u.email FROM board_members m
+       INNER JOIN users u ON u.id = m.user_id
+       WHERE m.board_id = ? AND m.status = 'approved'
+       ORDER BY name COLLATE NOCASE`
+    )
+    .all(boardId, boardId) as Array<Record<string, unknown>>;
+  return rows.map((row) => ({
+    userId: String(row.id),
+    name: String(row.name),
+    email: String(row.email),
+  }));
 }
 
 function hashInviteToken(token: string): string {

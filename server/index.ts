@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
-import type { User } from '../shared/types.ts';
+import type { BoardMember, User } from '../shared/types.ts';
 import { parseCookies } from './auth.ts';
 import {
   addSubtask,
@@ -28,6 +28,7 @@ import {
   isSubtaskOwnedBy,
   isTaskOwnedBy,
   listBoards,
+  listBoardMembers,
   listBoardJoinRequests,
   loginUser,
   moveTask,
@@ -80,7 +81,45 @@ app.use(attachUser);
 
 const server = createServer(app);
 const webSocketServer = new WebSocketServer({ noServer: true });
-const boardSockets = new Map<string, Set<WebSocket>>();
+interface BoardSocket {
+  socket: WebSocket;
+  userId: string;
+  isAlive: boolean;
+}
+
+const boardSockets = new Map<string, Set<BoardSocket>>();
+
+const presenceHeartbeat = setInterval(() => {
+  for (const sockets of boardSockets.values()) {
+    for (const entry of sockets) {
+      if (!entry.isAlive) {
+        entry.socket.terminate();
+        continue;
+      }
+      entry.isAlive = false;
+      entry.socket.ping();
+    }
+  }
+}, 30000);
+presenceHeartbeat.unref();
+
+function broadcastBoardPresence(boardId: string) {
+  const sockets = boardSockets.get(boardId);
+  if (!sockets) return;
+  const onlineUsers = new Set(
+    [...sockets]
+      .filter(({ socket }) => socket.readyState === WebSocket.OPEN)
+      .map(({ userId }) => userId)
+  );
+  const members: BoardMember[] = listBoardMembers(boardId).map((member) => ({
+    ...member,
+    isOnline: onlineUsers.has(member.userId),
+  }));
+  const message = JSON.stringify({ type: 'board.presence', boardId, members });
+  for (const { socket } of sockets) {
+    if (socket.readyState === WebSocket.OPEN) socket.send(message);
+  }
+}
 
 function broadcastBoardChange(boardId: string, deleted = false) {
   const sockets = boardSockets.get(boardId);
@@ -89,8 +128,17 @@ function broadcastBoardChange(boardId: string, deleted = false) {
     type: deleted ? 'board.deleted' : 'board.updated',
     boardId,
   });
-  for (const socket of sockets) {
+  for (const { socket } of sockets) {
     if (socket.readyState === WebSocket.OPEN) socket.send(message);
+  }
+}
+
+function closeUserBoardSockets(userId: string) {
+  for (const [boardId, sockets] of boardSockets) {
+    for (const entry of sockets) {
+      if (entry.userId === userId) entry.socket.close(1000, 'Signed out');
+    }
+    if (sockets.size === 0) boardSockets.delete(boardId);
   }
 }
 
@@ -123,18 +171,24 @@ server.on('upgrade', (request, socket, head) => {
   }
 
   webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
-    const sockets = boardSockets.get(boardId) ?? new Set<WebSocket>();
-    sockets.add(webSocket);
+    const sockets = boardSockets.get(boardId) ?? new Set<BoardSocket>();
+    const entry = { socket: webSocket, userId: user.id, isAlive: true };
+    sockets.add(entry);
     boardSockets.set(boardId, sockets);
 
     const removeSocket = () => {
-      sockets.delete(webSocket);
+      sockets.delete(entry);
       if (sockets.size === 0) boardSockets.delete(boardId);
+      else broadcastBoardPresence(boardId);
     };
+    broadcastBoardPresence(boardId);
+    webSocket.on('pong', () => {
+      entry.isAlive = true;
+    });
     webSocket.on('close', removeSocket);
     webSocket.on('error', (error) => {
       console.warn('Workflow WebSocket error:', error.message);
-      removeSocket();
+      webSocket.terminate();
     });
   });
 });
@@ -184,6 +238,7 @@ app.post('/api/auth/logout', (req: AuthedRequest, res) => {
   const cookies = parseCookies(req.headers.cookie);
   const token = cookies[SESSION_COOKIE];
   if (token) deleteSession(token);
+  if (req.user) closeUserBoardSockets(req.user.id);
   res.clearCookie(SESSION_COOKIE, { path: '/' });
   res.status(204).end();
 });
@@ -250,6 +305,7 @@ app.post('/api/boards/:boardId/join-requests/:userId', requireAuth, (req: Authed
     res.status(404).json({ error: 'Join request not found' });
     return;
   }
+  broadcastBoardPresence(String(req.params.boardId));
   res.status(204).end();
 });
 
