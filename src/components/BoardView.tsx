@@ -18,6 +18,7 @@ interface BoardViewProps {
   board: Board;
   filteredTasks: Task[];
   selectedTaskId: string | null;
+  currentUserId: string;
   onSelectTask: (taskId: string) => void;
   onOpenTask: (taskId: string) => void;
   onToggleFocus: (task: Task) => void;
@@ -36,6 +37,7 @@ export function BoardView({
   board,
   filteredTasks,
   selectedTaskId,
+  currentUserId,
   onSelectTask,
   onOpenTask,
   onToggleFocus,
@@ -136,6 +138,7 @@ export function BoardView({
                 columnIndex={idx}
                 totalColumns={board.columns.length}
                 selectedTaskId={selectedTaskId}
+                currentUserId={currentUserId}
                 onSelectTask={onSelectTask}
                 onOpenTask={onOpenTask}
                 onToggleFocus={onToggleFocus}
@@ -232,6 +235,7 @@ export function BoardView({
               isSelected={false}
               canMoveLeft={false}
               canMoveRight={false}
+              currentUserId={currentUserId}
               isOverlay
               onSelect={() => {}}
               onOpen={() => {}}

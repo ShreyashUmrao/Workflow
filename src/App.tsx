@@ -288,10 +288,27 @@ export function App() {
       if (patch.columnId && existing && patch.columnId !== existing.columnId) {
         checkWipAfterMove(patch.columnId, false);
       }
-      await api.updateTask(taskId, patch);
-      await refreshCurrent();
+      try {
+        await api.updateTask(taskId, patch);
+        await refreshCurrent();
+      } catch (err) {
+        showToast((err as Error).message, 'warn');
+      }
     },
-    [board, checkWipAfterMove, refreshCurrent]
+    [board, checkWipAfterMove, refreshCurrent, showToast]
+  );
+
+  const handleTaskClaim = useCallback(
+    async (taskId: string, claimed: boolean) => {
+      try {
+        if (claimed) await api.claimTask(taskId);
+        else await api.releaseTaskClaim(taskId);
+        await refreshCurrent();
+      } catch (err) {
+        showToast((err as Error).message, 'warn');
+      }
+    },
+    [refreshCurrent, showToast]
   );
 
   const handleMoveTask = useCallback(
@@ -300,10 +317,14 @@ export function App() {
       if (existing) {
         checkWipAfterMove(targetColumnId, existing.columnId === targetColumnId);
       }
-      await api.moveTask(taskId, targetColumnId, targetPosition);
-      await refreshCurrent();
+      try {
+        await api.moveTask(taskId, targetColumnId, targetPosition);
+        await refreshCurrent();
+      } catch (err) {
+        showToast((err as Error).message, 'warn');
+      }
     },
-    [board, checkWipAfterMove, refreshCurrent]
+    [board, checkWipAfterMove, refreshCurrent, showToast]
   );
 
   const handleMoveDirection = useCallback(
@@ -500,6 +521,7 @@ export function App() {
       {viewMode === 'board' ? (
         <BoardView
           board={board}
+          currentUserId={user.id}
           filteredTasks={filteredTasks}
           selectedTaskId={selectedTaskId}
           onSelectTask={setSelectedTaskId}
@@ -524,6 +546,7 @@ export function App() {
       ) : (
         <FocusView
           board={board}
+          currentUserId={user.id}
           filteredTasks={filteredTasks}
           selectedTaskId={selectedTaskId}
           onSelectTask={setSelectedTaskId}
@@ -538,8 +561,10 @@ export function App() {
 
       <TaskDrawer
         task={openTask}
+        currentUserId={user.id}
         columns={board.columns}
         onClose={() => setOpenTaskId(null)}
+        onClaimTask={handleTaskClaim}
         onUpdateTask={handleUpdateTask}
         onDeleteTask={async (taskId) => {
           await api.deleteTask(taskId);

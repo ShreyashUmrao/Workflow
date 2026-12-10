@@ -65,7 +65,8 @@ db.exec(`
     entered_column_at TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    completed_at TEXT
+    completed_at TEXT,
+    locked_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL
   );
 
   CREATE TABLE IF NOT EXISTS subtasks (
@@ -95,6 +96,10 @@ db.exec(`
 const boardCols = db.prepare('PRAGMA table_info(boards)').all() as Array<{ name: string }>;
 if (!boardCols.some((c) => c.name === 'user_id')) {
   db.exec('ALTER TABLE boards ADD COLUMN user_id TEXT REFERENCES users(id) ON DELETE CASCADE');
+}
+const taskCols = db.prepare('PRAGMA table_info(tasks)').all() as Array<{ name: string }>;
+if (!taskCols.some((c) => c.name === 'locked_by_user_id')) {
+  db.exec('ALTER TABLE tasks ADD COLUMN locked_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL');
 }
 
 function daysAgoIso(days: number): string {
@@ -433,6 +438,8 @@ function mapTask(row: Record<string, unknown>, subtasks: Subtask[]): Task {
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     completedAt: row.completed_at ? String(row.completed_at) : null,
+    lockedByUserId: row.locked_by_user_id ? String(row.locked_by_user_id) : null,
+    lockedByName: row.locked_by_name ? String(row.locked_by_name) : null,
     subtasks,
   };
 }
@@ -650,7 +657,11 @@ export function getBoard(boardId: string, userId: string): Board | null {
     .all(boardId) as Array<Record<string, unknown>>;
 
   const taskRows = db
-    .prepare('SELECT * FROM tasks WHERE board_id = ? ORDER BY position ASC')
+    .prepare(
+      `SELECT t.*, u.name AS locked_by_name FROM tasks t
+       LEFT JOIN users u ON u.id = t.locked_by_user_id
+       WHERE t.board_id = ? ORDER BY t.position ASC`
+    )
     .all(boardId) as Array<Record<string, unknown>>;
 
   const subRows = db
@@ -820,7 +831,13 @@ function reindexTasks(columnId: string) {
 }
 
 export function getTask(taskId: string): Task | null {
-  const row = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as Record<string, unknown> | undefined;
+  const row = db
+    .prepare(
+      `SELECT t.*, u.name AS locked_by_name FROM tasks t
+       LEFT JOIN users u ON u.id = t.locked_by_user_id
+       WHERE t.id = ?`
+    )
+    .get(taskId) as Record<string, unknown> | undefined;
   if (!row) return null;
   const subs = db
     .prepare('SELECT * FROM subtasks WHERE task_id = ? ORDER BY position ASC')
@@ -979,6 +996,34 @@ export function updateTask(
   }
 
   return getTask(taskId);
+}
+
+export function claimTask(taskId: string, userId: string): Task | null {
+  const result = db
+    .prepare(
+      `UPDATE tasks SET locked_by_user_id = ?, updated_at = ?
+       WHERE id = ? AND (locked_by_user_id IS NULL OR locked_by_user_id = ?)`
+    )
+    .run(userId, new Date().toISOString(), taskId, userId);
+  if (result.changes === 0) return null;
+  return getTask(taskId);
+}
+
+export function releaseTaskClaim(taskId: string, userId: string): boolean {
+  const result = db
+    .prepare(
+      `UPDATE tasks SET locked_by_user_id = NULL, updated_at = ?
+       WHERE id = ? AND locked_by_user_id = ?`
+    )
+    .run(new Date().toISOString(), taskId, userId);
+  return result.changes > 0;
+}
+
+export function isTaskClaimedByOther(taskId: string, userId: string): boolean {
+  const row = db
+    .prepare('SELECT 1 AS claimed FROM tasks WHERE id = ? AND locked_by_user_id IS NOT NULL AND locked_by_user_id != ?')
+    .get(taskId, userId);
+  return Boolean(row);
 }
 
 export function moveTask(taskId: string, targetColumnId: string, targetPosition: number): Task | null {

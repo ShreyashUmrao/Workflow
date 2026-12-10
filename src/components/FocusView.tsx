@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  LockKeyhole,
   Star,
 } from 'lucide-react';
 import type { Board, Column, Priority, Task } from '../../shared/types';
@@ -16,6 +17,7 @@ interface FocusViewProps {
   board: Board;
   filteredTasks: Task[];
   selectedTaskId: string | null;
+  currentUserId: string;
   onSelectTask: (taskId: string) => void;
   onOpenTask: (taskId: string) => void;
   onUpdateTask: (taskId: string, patch: Partial<Task>) => Promise<void>;
@@ -28,6 +30,7 @@ export function FocusView({
   board,
   filteredTasks,
   selectedTaskId,
+  currentUserId,
   onSelectTask,
   onOpenTask,
   onUpdateTask,
@@ -82,6 +85,9 @@ export function FocusView({
     const totalSubs = task.subtasks.length;
     const doneSubs = task.subtasks.filter((s) => s.completed).length;
     const isSelected = selectedTaskId === task.id;
+    const isFrozenByOther = Boolean(
+      task.lockedByUserId && task.lockedByUserId !== currentUserId
+    );
 
     return (
       <div
@@ -104,6 +110,7 @@ export function FocusView({
               e.stopPropagation();
               void onUpdateTask(task.id, { isFocused: !task.isFocused });
             }}
+            disabled={isFrozenByOther}
             title={task.isFocused ? 'Remove from Focus (F)' : 'Pin to Focus (F)'}
             className={`p-1 rounded transition-colors shrink-0 ${
               task.isFocused ? 'text-amber-500' : 'text-[var(--text-muted)] hover:text-amber-500'
@@ -119,6 +126,7 @@ export function FocusView({
               e.stopPropagation();
               cyclePriority(task);
             }}
+            disabled={isFrozenByOther}
             title="Click to cycle priority"
             className={`inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-0.5 rounded border shrink-0 ${pMeta.badgeClass}`}
           >
@@ -148,6 +156,12 @@ export function FocusView({
                 </span>
               ))}
             </div>
+            {task.lockedByName && (
+              <div className="mt-0.5 flex items-center gap-1 text-[10px]" style={{ color: isFrozenByOther ? 'var(--accent)' : 'var(--text-muted)' }}>
+                <LockKeyhole className="h-3 w-3 shrink-0" />
+                <span className="truncate">Working on: {task.lockedByName}</span>
+              </div>
+            )}
             {task.isBlocked && (
               <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-rose-600 dark:text-rose-400">
                 <AlertOctagon className="w-3 h-3 shrink-0" />
@@ -168,6 +182,7 @@ export function FocusView({
                 e.stopPropagation();
                 void onUpdateTask(task.id, { isBlocked: false });
               }}
+              disabled={isFrozenByOther}
               className="hidden md:inline-flex text-[11px] font-medium px-2 py-0.5 rounded border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10"
             >
               Unblock
@@ -218,6 +233,7 @@ export function FocusView({
             value={task.columnId}
             onClick={(e) => e.stopPropagation()}
             onChange={(e) => void onMoveTask(task.id, e.target.value)}
+            disabled={isFrozenByOther}
             aria-label="Task column"
             className="rounded-md border px-2 py-1 text-[11px] font-medium outline-none cursor-pointer focus:border-[var(--accent)]"
             style={{
