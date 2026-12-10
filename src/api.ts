@@ -1,4 +1,13 @@
-import type { Board, BoardSummary, Column, Priority, Subtask, Task, User } from '../shared/types';
+import type {
+  Board,
+  BoardActivityEvent,
+  BoardSummary,
+  Column,
+  Priority,
+  Subtask,
+  Task,
+  User,
+} from '../shared/types';
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -53,6 +62,8 @@ export const api = {
 
   listBoards: () => request<BoardSummary[]>('/api/boards'),
   getBoard: (boardId: string) => request<Board>(`/api/boards/${boardId}`),
+  getBoardActivity: (boardId: string) =>
+    request<BoardActivityEvent[]>(`/api/boards/${boardId}/activity?limit=100`),
   createBoard: (name: string, description = '') =>
     request<Board>('/api/boards', {
       method: 'POST',

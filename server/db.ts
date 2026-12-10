@@ -2,7 +2,17 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import type { Board, BoardMember, BoardSummary, Column, Priority, Subtask, Task, User } from '../shared/types.ts';
+import type {
+  Board,
+  BoardActivityEvent,
+  BoardMember,
+  BoardSummary,
+  Column,
+  Priority,
+  Subtask,
+  Task,
+  User,
+} from '../shared/types.ts';
 import { createRawSessionToken, hashPassword, hashSessionToken, verifyPassword } from './auth.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -90,6 +100,20 @@ db.exec(`
     token_hash TEXT NOT NULL UNIQUE,
     created_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS board_activity (
+    id TEXT PRIMARY KEY,
+    board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+    actor_id TEXT,
+    actor_name TEXT NOT NULL,
+    action TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_board_activity_board_created
+    ON board_activity(board_id, created_at DESC);
 `);
 
 // Migrate legacy boards table if created before user_id was added
@@ -692,6 +716,71 @@ export function getBoard(boardId: string, userId: string): Board | null {
     columns: colRows.map(mapColumn),
     tasks: taskRows.map((t) => mapTask(t, subsByTask.get(String(t.id)) ?? [])),
   };
+}
+
+export function recordBoardActivity(
+  boardId: string,
+  actorId: string,
+  action: string,
+  summary: string
+): BoardActivityEvent {
+  const snapshot = getBoard(boardId, actorId);
+  if (!snapshot) throw new Error('Board not found or access denied');
+  const actor = db.prepare('SELECT name FROM users WHERE id = ?').get(actorId) as
+    | { name: string }
+    | undefined;
+  if (!actor) throw new Error('Activity actor not found');
+
+  const event: BoardActivityEvent = {
+    id: randomUUID(),
+    boardId,
+    actorId,
+    actorName: actor.name,
+    action,
+    summary,
+    createdAt: new Date().toISOString(),
+    snapshot,
+  };
+  db.prepare(
+    `INSERT INTO board_activity
+      (id, board_id, actor_id, actor_name, action, summary, snapshot_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    event.id,
+    event.boardId,
+    event.actorId,
+    event.actorName,
+    event.action,
+    event.summary,
+    JSON.stringify(event.snapshot),
+    event.createdAt
+  );
+  return event;
+}
+
+export function listBoardActivity(
+  boardId: string,
+  userId: string,
+  limit = 100
+): BoardActivityEvent[] | null {
+  if (!canAccessBoard(boardId, userId)) return null;
+  const rows = db
+    .prepare(
+      `SELECT id, board_id, actor_id, actor_name, action, summary, snapshot_json, created_at
+       FROM board_activity WHERE board_id = ?
+       ORDER BY created_at DESC, rowid DESC LIMIT ?`
+    )
+    .all(boardId, Math.max(1, Math.min(200, Math.trunc(limit)))) as Array<Record<string, unknown>>;
+  return rows.map((row) => ({
+    id: String(row.id),
+    boardId: String(row.board_id),
+    actorId: String(row.actor_id ?? ''),
+    actorName: String(row.actor_name),
+    action: String(row.action),
+    summary: String(row.summary),
+    createdAt: String(row.created_at),
+    snapshot: JSON.parse(String(row.snapshot_json)) as Board,
+  }));
 }
 
 export function createBoard(userId: string, name: string, description = ''): Board {

@@ -4,6 +4,7 @@ import {
   ChevronDown,
   Command,
   Download,
+  History,
   HelpCircle,
   Kanban,
   ListTodo,
@@ -40,6 +41,7 @@ interface TopBarProps {
   onOpenPalette: () => void;
   onOpenShortcuts: () => void;
   onManageAccess: () => void;
+  onOpenActivity: () => void;
   onExportBoard: () => void;
   onLogout: () => Promise<void>;
 }
@@ -64,6 +66,7 @@ export function TopBar({
   onOpenPalette,
   onOpenShortcuts,
   onManageAccess,
+  onOpenActivity,
   onExportBoard,
   onLogout,
 }: TopBarProps) {
@@ -364,6 +367,16 @@ export function TopBar({
               <span className="hidden sm:inline">Access</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={onOpenActivity}
+            className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs hover:bg-[var(--bg-muted)] transition-colors"
+            style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+            title="View activity history and replay"
+          >
+            <History className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">History</span>
+          </button>
           <button
             type="button"
             onClick={onOpenPalette}

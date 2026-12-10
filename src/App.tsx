@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Board, BoardMember, BoardSummary, Column, Priority, Task, User } from '../shared/types';
 import { api } from './api';
 import { AuthScreen } from './components/AuthScreen';
+import { ActivityReplayModal } from './components/ActivityReplayModal';
 import { BoardView } from './components/BoardView';
 import { BoardAccessModal } from './components/BoardAccessModal';
 import { CommandPalette } from './components/CommandPalette';
@@ -30,6 +31,8 @@ export function App() {
   const [boardMembers, setBoardMembers] = useState<BoardMember[]>([]);
   const [loading, setLoading] = useState(false);
   const [accessOpen, setAccessOpen] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
+  const [activityRefreshKey, setActivityRefreshKey] = useState(0);
   const [inviteNotice, setInviteNotice] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
 
   const [viewMode, setViewMode] = useState<'board' | 'focus'>(() => {
@@ -200,6 +203,7 @@ export function App() {
               showToast(`Unable to refresh workflows: ${err.message}`, 'warn');
             });
           } else if (message.type === 'board.updated') {
+            setActivityRefreshKey((key) => key + 1);
             scheduleBoardRefresh();
           }
         } catch (err) {
@@ -505,6 +509,7 @@ export function App() {
         onOpenPalette={() => setPaletteOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onManageAccess={() => setAccessOpen(true)}
+        onOpenActivity={() => setActivityOpen(true)}
         onExportBoard={() => {
           window.open(`/api/boards/${board.id}/export`, '_blank');
         }}
@@ -633,6 +638,13 @@ export function App() {
           board={board}
           onClose={() => setAccessOpen(false)}
           onRequestsChanged={() => loadBoard(board.id)}
+        />
+      )}
+      {activityOpen && (
+        <ActivityReplayModal
+          board={board}
+          refreshKey={activityRefreshKey}
+          onClose={() => setActivityOpen(false)}
         />
       )}
 
